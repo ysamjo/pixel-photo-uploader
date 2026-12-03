@@ -1,0 +1,451 @@
+"""Stillstands-Warnungen: Zustand, Erkennung und Versand (nur Python-Stdlib).
+
+Der Zustand liegt atomar unter alert_state_path(). Jeder Alarmtyp hat eine
+eigene Aktiv-/Sendehistorie, damit eine Entwarnung und Erinnerungen unabhaengig
+voneinander laufen. Versandt wird nur, wenn NotifyUrl gesetzt ist.
+"""
+from __future__ import annotations
+
+import csv
+import json
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from email.header import Header
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
+
+from . import (DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOURS,
+               MAX_ALERT_REPEAT_HOURS, MAX_ALERT_STALL_HOURS,
+               MIN_ALERT_REPEAT_HOURS, MIN_ALERT_STALL_HOURS,
+               alert_state_path, completed_path, state_root)
+from .util import clamp, write_log
+
+ALERT_KINDS = ("pixel_offline", "watchdog_alert", "upload_stall", "watcher_error")
+LABELS = {
+    "pixel_offline": "Pixel nicht erreichbar",
+    "watchdog_alert": "Google-Fotos-Waechter meldet Alarm",
+    "upload_stall": "Upload-Stillstand",
+    "watcher_error": "Watcher-Fehler",
+}
+RETRY_AFTER_ERROR = timedelta(minutes=15)
+WATCHDOG_FRESH_SECONDS = 150
+TITLE = "Pixel Photo Uploader"
+
+
+def _now_dt(now: datetime | float | None = None) -> datetime:
+    if now is None:
+        return datetime.now(timezone.utc)
+    if isinstance(now, datetime):
+        return (now.replace(tzinfo=timezone.utc) if now.tzinfo is None
+                else now.astimezone(timezone.utc))
+    return datetime.fromtimestamp(float(now), tz=timezone.utc)
+
+
+def _parse(value) -> datetime | None:
+    text = str(value or "").strip().replace("Z", "+00:00")
+    if not text:
+        return None
+    try:
+        stamp = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return (stamp.replace(tzinfo=timezone.utc) if stamp.tzinfo is None
+            else stamp.astimezone(timezone.utc))
+
+
+def _blank_entry() -> dict:
+    return {"active": False, "since": None, "last_sent": None,
+            "last_error": None, "last_attempt": None, "message": ""}
+
+
+def _load_state() -> dict:
+    state: dict = {"alerts": {}, "offline_since": None,
+                   "work_waiting_since": None, "last_receipt_at": None}
+    try:
+        raw = json.loads(alert_state_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return state
+    if not isinstance(raw, dict):
+        return state
+    state.update({k: v for k, v in raw.items() if k != "alerts"})
+    saved = raw.get("alerts")
+    if isinstance(saved, dict):
+        for kind in ALERT_KINDS:
+            item = saved.get(kind)
+            if isinstance(item, dict):
+                entry = _blank_entry()
+                entry.update({k: v for k, v in item.items() if k in entry})
+                state["alerts"][kind] = entry
+    return state
+
+
+def _save_state(state: dict) -> None:
+    path = alert_state_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(state, indent=2, ensure_ascii=False) + "\n",
+                       encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        write_log(f"Alert-Zustand konnte nicht gespeichert werden: {exc}", "WARN")
+
+
+def _hours(cfg: dict, key: str, default: float, minimum: float, maximum: float) -> float:
+    try:
+        return clamp(float(cfg.get(key, default)), minimum, maximum)
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _watchdog(now: datetime) -> dict:
+    # Gleicher Frischheitswert wie in server.watchdog_status(); kein Import von
+    # server, damit der Web-Teil alerts laden kann, ohne einen Kreis zu schliessen.
+    path = state_root() / "photos-watchdog" / "photos-watchdog-status.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return {"state": "unavailable", "message": ""}
+        observed = float(data.get("observedAt", 0))
+        if now.timestamp() - observed > WATCHDOG_FRESH_SECONDS:
+            return {"state": "stale", "message": "Der Waechter meldet sich nicht mehr."}
+        return {"state": str(data.get("state", "unavailable")),
+                "message": str(data.get("message", ""))}
+    except (OSError, ValueError, TypeError):
+        return {"state": "unavailable", "message": ""}
+
+
+def _companion_mtime(cfg: dict) -> datetime | None:
+    root = str(cfg.get("ControlRoot", "") or "").strip()
+    if not root:
+        return None
+    try:
+        stamp = (Path(root) / "companion-log.txt").stat().st_mtime
+    except OSError:
+        return None
+    return datetime.fromtimestamp(stamp, tz=timezone.utc)
+
+
+def _last_verified_receipt(cfg: dict) -> datetime | None:
+    """Letzter echter Android-Beleg: Ledger-Zeile oder Rueckbelegdatei."""
+    from .night_report import RECEIPT_REASON
+
+    stamps: list[datetime] = []
+    try:
+        with completed_path().open(newline="", encoding="utf-8") as fh:
+            for row in csv.DictReader(fh):
+                if str(row.get("Reason", "")) != RECEIPT_REASON:
+                    continue
+                stamp = _parse(row.get("CompletedUtc"))
+                if stamp:
+                    stamps.append(stamp)
+    except (OSError, ValueError):
+        pass
+    root = str(cfg.get("ControlRoot", "") or "").strip()
+    if root:
+        try:
+            for path in Path(root).glob("receipt-*.json"):
+                stamps.append(datetime.fromtimestamp(path.stat().st_mtime,
+                                                     tz=timezone.utc))
+        except OSError:
+            pass
+    return max(stamps) if stamps else None
+
+
+def _work_waiting_since(staged: list[dict], due: list[dict],
+                        now: datetime) -> datetime:
+    stamps = [now]
+    for entry in staged:
+        stamp = _parse(entry.get("StagedUtc"))
+        if stamp:
+            stamps.append(stamp)
+    for entry in due:
+        stamp = _parse(entry.get("FirstUnverifiedUtc"))
+        if stamp:
+            stamps.append(stamp)
+    return min(stamps)
+
+
+def _detect(cfg: dict, now: datetime, failures: int, state: dict,
+            stall_h: float) -> dict[str, tuple[datetime, str]]:
+    """Findet aktive Stoerungen: kind -> (Beginn, Nachricht)."""
+    found: dict[str, tuple[datetime, str]] = {}
+    watchdog = _watchdog(now)
+    wd_state = watchdog["state"]
+
+    if wd_state in ("offline", "stale"):
+        since = _parse(state.get("offline_since")) or now
+        # Ein Pixel, das seit Tagen schweigt, soll sofort gemeldet werden: die
+        # letzte Zeile des Companion-Logs ist der juengste Lebensbeweis.
+        logged = _companion_mtime(cfg)
+        if logged and logged < since:
+            since = logged
+        if since > now:
+            since = now
+        state["offline_since"] = since.isoformat()
+        hours = (now - since).total_seconds() / 3600
+        if hours >= stall_h:
+            found["pixel_offline"] = (
+                since,
+                f"Pixel ist seit {hours:.0f} h nicht erreichbar ({wd_state}). "
+                "Verbindung, Strom und Freigabe pruefen.",
+            )
+    else:
+        state["offline_since"] = None
+
+    if wd_state == "alert":
+        detail = watchdog["message"] or "Google Fotos bleibt ohne Fortschritt."
+        found["watchdog_alert"] = (
+            now, f"Google-Fotos-Waechter meldet: {detail} Am Geraet pruefen.",
+        )
+
+    from .store import (blocked_fingerprints, due_unverified, load_catalog,
+                        load_completion_sets, load_staged, unverified_fingerprints)
+
+    staged = load_staged()
+    due = due_unverified(now=now)
+    fps, _ = load_completion_sets()
+    blocked = blocked_fingerprints()
+    unverified = unverified_fingerprints()
+    open_stable = [e for e in load_catalog()
+                   if str(e.get("Stable")) == "True"
+                   and str(e.get("Fingerprint", "")).lower() not in fps
+                   and str(e.get("Fingerprint", "")).lower() not in blocked
+                   and str(e.get("Fingerprint", "")).lower() not in unverified]
+    if staged or due or open_stable:
+        candidate = _work_waiting_since(staged, due, now)
+        known = _parse(state.get("work_waiting_since"))
+        since = min(known, candidate) if known else candidate
+        state["work_waiting_since"] = since.isoformat()
+        receipt = _last_verified_receipt(cfg)
+        saved_receipt = _parse(state.get("last_receipt_at"))
+        if receipt and saved_receipt:
+            receipt = max(receipt, saved_receipt)
+        elif not receipt:
+            receipt = saved_receipt
+        if receipt:
+            state["last_receipt_at"] = receipt.isoformat()
+        # Ohne ever gemessenen Beleg beginnt die Ruhezeit mit der ersten
+        # wartenden Arbeit; reines Warten darf nicht ewig unterdrueckt werden.
+        quiet_since = receipt or since
+        wait_h = (now - since).total_seconds() / 3600
+        quiet_h = (now - quiet_since).total_seconds() / 3600
+        if wait_h >= stall_h and quiet_h >= stall_h:
+            found["upload_stall"] = (
+                since,
+                f"Stillstand: Seit {wait_h:.0f} h wartet Arbeit, aber seit "
+                f"{quiet_h:.0f} h kam kein bestaetigter Rueckbeleg vom Pixel.",
+            )
+    else:
+        state["work_waiting_since"] = None
+
+    if failures >= 3:
+        found["watcher_error"] = (
+            now, f"Watcher meldet {failures} aufeinanderfolgende Fehler; "
+                 "Bitte die letzten Meldungen pruefen.",
+        )
+    return found
+
+
+def _error_cooldown(entry: dict, now: datetime) -> bool:
+    if not entry.get("last_error"):
+        return False
+    attempted = _parse(entry.get("last_attempt"))
+    return bool(attempted and now - attempted < RETRY_AFTER_ERROR)
+
+
+def _deliver(url: str, token: str, title: str, message: str, kind: str,
+             urlopen=None) -> tuple[bool, str]:
+    return send_notification(url, title, message, token=token, kind=kind,
+                             urlopen=urlopen)
+
+
+def evaluate_and_notify(cfg: dict, *, consecutive_failures: int = 0,
+                        now: datetime | None = None, urlopen=None) -> dict:
+    """Aktuelle Stoerungen pruefen, Alarme/Entwarnungen senden, Zustand sichern."""
+    current = _now_dt(now)
+    state = _load_state()
+    stall_h = _hours(cfg, "AlertStallHours", DEFAULT_ALERT_STALL_HOURS,
+                     MIN_ALERT_STALL_HOURS, MAX_ALERT_STALL_HOURS)
+    repeat_h = _hours(cfg, "AlertRepeatHours", DEFAULT_ALERT_REPEAT_HOURS,
+                      MIN_ALERT_REPEAT_HOURS, MAX_ALERT_REPEAT_HOURS)
+    url = str(cfg.get("NotifyUrl", "") or "").strip()
+    token = str(cfg.get("NotifyToken", "") or "").strip()
+    found = _detect(cfg, current, int(consecutive_failures or 0), state, stall_h)
+    sent: list[str] = []
+    cleared: list[str] = []
+
+    for kind in ALERT_KINDS:
+        entry = state["alerts"].setdefault(kind, _blank_entry())
+        hit = found.get(kind)
+        if hit is None:
+            if entry.get("active") and entry.get("last_sent"):
+                ok, err = _deliver(url, token, f"{TITLE}: Entwarnung",
+                                   f"Entwarnung: {LABELS[kind]} behoben.",
+                                   "clear", urlopen=urlopen) if url else (True, "")
+                if ok:
+                    entry.update(active=False, since=None,
+                                 last_sent=current.isoformat(),
+                                 last_error=None, last_attempt=None,
+                                 message="")
+                    cleared.append(kind)
+                    write_log(f"Entwarnung '{kind}' gesendet.", "WARN")
+                else:
+                    entry.update(last_error=err, last_attempt=current.isoformat())
+                    write_log(f"Entwarnung '{kind}' konnte nicht gesendet "
+                              f"werden: {err}", "WARN")
+            else:
+                entry.update(active=False, since=None, last_error=None,
+                             last_attempt=None)
+            continue
+
+        since, message = hit
+        was_active = bool(entry.get("active"))
+        if not was_active:
+            entry.update(active=True, since=since.isoformat(), last_sent=None,
+                         last_error=None, last_attempt=None, message=message)
+            due = True
+        else:
+            entry["message"] = message
+            last_sent = _parse(entry.get("last_sent"))
+            if last_sent is None:
+                due = True
+            elif repeat_h <= 0:
+                due = False  # 0 heisst: erst nach Entwarnung wieder senden
+            else:
+                due = (current - last_sent).total_seconds() >= repeat_h * 3600
+        if not due or _error_cooldown(entry, current) or not url:
+            continue
+        ok, err = _deliver(url, token, f"{TITLE}: Warnung", message, kind,
+                           urlopen=urlopen)
+        if ok:
+            entry.update(last_sent=current.isoformat(), last_error=None,
+                         last_attempt=None, message=message)
+            sent.append(kind)
+            write_log(f"Alarm '{kind}' gesendet: {message}", "WARN")
+        else:
+            entry.update(last_error=err, last_attempt=current.isoformat())
+            write_log(f"Alarm '{kind}' konnte nicht gesendet werden: {err}",
+                      "WARN")
+
+    _save_state(state)
+    summary = alert_summary(cfg)
+    summary.update({"sent": sent, "cleared": cleared, "alerts": state["alerts"]})
+    return summary
+
+
+def alert_summary(cfg: dict | None = None) -> dict:
+    """Kompakte Uebersicht fuer Web-UI und API (liest nur, sendet nichts)."""
+    if cfg is None:
+        try:
+            from .config import load_config
+            cfg = load_config()
+        except (OSError, ValueError):
+            cfg = {}
+    state = _load_state()
+    entries = state.get("alerts", {})
+    active = [kind for kind in ALERT_KINDS if entries.get(kind, {}).get("active")]
+    stamps = [_parse(item.get("last_sent")) for kind in ALERT_KINDS
+              for item in [entries.get(kind, {})] if item.get("last_sent")]
+    stamps = [s for s in stamps if s]
+    errors = [str(entries[kind].get("last_error"))
+              for kind in ALERT_KINDS if entries.get(kind, {}).get("last_error")]
+    details = {
+        kind: {key: entries.get(kind, {}).get(key)
+               for key in ("active", "since", "last_sent", "last_error", "message")}
+        for kind in ALERT_KINDS
+    }
+    return {
+        "configured": bool(str((cfg or {}).get("NotifyUrl", "") or "").strip()),
+        "active_count": len(active),
+        "active": active,
+        "last_sent": max(stamps).isoformat() if stamps else None,
+        "last_error": errors[-1] if errors else None,
+        "details": details,
+    }
+
+
+def _header_title(title: str) -> str:
+    """HTTP-Header duerfen nur ASCII enthalten (sonst UnicodeEncodeError)."""
+    try:
+        title.encode("ascii")
+        return title
+    except UnicodeEncodeError:
+        return Header(title, "utf-8").encode()
+
+
+def _build_request(url: str, title: str, message: str, *, token: str,
+                   priority: str, tags: str, kind: str):
+    """Ziel erkennen und einen urllib-Request mit UTF-8-Body bauen."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    path = parts.path.lower()
+    query = parts.query.lower()
+    params = parse_qs(parts.query, keep_blank_values=True)
+
+    if host == "api.telegram.org" and "/sendmessage" in path:
+        chat_id = params.pop("chat_id", [""])[0]
+        clean = urlunsplit((parts.scheme, parts.netloc, parts.path,
+                            urlencode(params, doseq=True), ""))
+        data = json.dumps({"chat_id": chat_id, "text": f"{title}\n{message}"},
+                          ensure_ascii=False).encode("utf-8")
+        return urllib.request.Request(
+            clean, data=data, headers={"Content-Type": "application/json"},
+            method="POST")
+    if (("discord.com" in host and "/api/webhooks/" in path)
+            or "hooks.slack.com" in host or "/api/webhook/" in path
+            or "format=json" in query):
+        payload = {
+            "title": title, "message": message,
+            "text": f"{title}\n{message}",
+            "content": f"**{title}**\n{message}",
+            "kind": kind, "priority": priority,
+        }
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        return urllib.request.Request(url, data=data, headers=headers,
+                                      method="POST")
+    data = message.encode("utf-8")
+    headers = {"Title": _header_title(title), "Priority": str(priority),
+               "Tags": str(tags), "Content-Type": "text/plain; charset=utf-8"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return urllib.request.Request(url, data=data, headers=headers,
+                                  method="POST")
+
+
+def send_notification(url: str, title: str, message: str, *, token: str = "",
+                      priority: str = "high", tags: str = "warning",
+                      kind: str = "alert", urlopen=None) -> tuple[bool, str]:
+    """Ein Kanal, vier Ziele: Telegram, Discord/Slack/HA-JSON, ntfy/generisch."""
+    opener = urlopen or urllib.request.urlopen
+    try:
+        request = _build_request(url, title, message, token=token,
+                                 priority=priority, tags=tags, kind=kind)
+        response = opener(request, timeout=15)
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
+        status = getattr(response, "status", None)
+        if status is None:
+            getcode = getattr(response, "getcode", None)
+            status = getcode() if callable(getcode) else None
+        if status is not None and int(status) >= 400:
+            return False, f"HTTP {status}"
+        return True, ""
+    except Exception as exc:  # never break the watcher because a service is down
+        return False, str(exc)
+
+
+def send_test_notification(cfg: dict, *, urlopen=None) -> tuple[bool, str]:
+    """Manueller Test aus der Web-UI; aendert keinen Alarmzustand."""
+    url = str(cfg.get("NotifyUrl", "") or "").strip()
+    if not url:
+        return False, "Keine Benachrichtigungs-URL konfiguriert."
+    token = str(cfg.get("NotifyToken", "") or "").strip()
+    return send_notification(
+        url, f"{TITLE}: Testmeldung",
+        "Testmeldung des Pixel Photo Uploaders. Benachrichtigungen sind eingerichtet.",
+        token=token, kind="test", urlopen=urlopen)

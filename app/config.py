@@ -4,7 +4,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from . import DEFAULT_BACKUP_TIMEOUT_HOURS, config_path, state_root
+from . import (DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOURS,
+               DEFAULT_BACKUP_TIMEOUT_HOURS, config_path, state_root)
 
 DEFAULTS: dict = {
     "Version": 3,
@@ -33,6 +34,10 @@ DEFAULTS: dict = {
     "BackupPollSeconds": 45,
     "BackupTimeoutHours": DEFAULT_BACKUP_TIMEOUT_HOURS,
     "RemoteRoot": "/sdcard/DCIM/Camera/PixelUploader",
+    "NotifyUrl": "",
+    "NotifyToken": "",
+    "AlertStallHours": DEFAULT_ALERT_STALL_HOURS,
+    "AlertRepeatHours": DEFAULT_ALERT_REPEAT_HOURS,
 }
 
 

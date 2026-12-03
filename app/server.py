@@ -22,6 +22,8 @@ except ImportError:  # pragma: no cover
 from . import APP_VERSION
 from . import log_path as default_log_path
 from . import runner
+from .alerts import LABELS as ALERT_LABELS
+from .alerts import alert_summary, send_test_notification
 from .setup import apply_setup
 
 REFRESH_SECONDS = 45
@@ -63,6 +65,10 @@ def overview(cfg: dict) -> dict:
         "RescanMinutes": str(int(cfg.get("RescanMinutes", 360))),
         "DeepRescanDays": str(int(deep_rescan_days(cfg))),
         "BackupTimeoutHours": f"{backup_timeout_hours(cfg):g}",
+        "NotifyUrl": str(cfg.get("NotifyUrl", "") or ""),
+        "NotifyToken": str(cfg.get("NotifyToken", "") or ""),
+        "AlertStallHours": f"{float(cfg.get('AlertStallHours', 6)):g}",
+        "AlertRepeatHours": f"{float(cfg.get('AlertRepeatHours', 24)):g}",
     }
     return {
         "version": APP_VERSION,
@@ -98,6 +104,7 @@ def overview(cfg: dict) -> dict:
         "running": runner.holder(),
         "pending": runner.pending_request(),
         "setup": setup,
+        "alerts": alert_summary(cfg),
         "photos_watchdog": watchdog_status(),
     }
 
@@ -164,6 +171,10 @@ label{display:block;font-size:12px;color:#6b7480;margin:10px 0 3px}
 input{font:inherit;padding:7px 9px;border:1px solid #c9ced4;border-radius:8px;width:min(460px,100%);box-sizing:border-box}
 .note{font-size:13px;color:#6b7480;margin:8px 0}
 .err{color:#b3261e}.ok{color:#1e7e34}
+.alert-banner{background:#fff4e5;border:2px solid #d97706;border-left-width:8px;color:#7c2d12}
+.alert-banner h2{color:#b45309;margin-top:0}
+.alert-banner ul{display:block;gap:0}
+.alert-banner li{min-width:0;margin:5px 0}
 pre{background:#12161a;color:#d7dde3;padding:12px;border-radius:8px;font-size:12px;overflow:auto;max-height:330px;margin:0;white-space:pre-wrap;word-break:break-word}
 """
 
@@ -180,6 +191,10 @@ SETUP_FIELDS = (
     ("RescanMinutes", "Grundabgleich alle Minuten", False),
     ("DeepRescanDays", "Vollabgleich alle Tage", False),
     ("BackupTimeoutHours", "Abbruch nach Stunden ohne Rueckbeleg (1 bis 720)", False),
+    ("NotifyUrl", "Benachrichtigungs-URL (leer = aus; ntfy, Telegram oder Webhook)", False),
+    ("NotifyToken", "Zugriffstoken fuer Benachrichtigungen (optional)", False),
+    ("AlertStallHours", "Stillstand melden nach Stunden (1 bis 168)", False),
+    ("AlertRepeatHours", "Erinnerung alle Stunden (0 = keine Wiederholung)", False),
 )
 SETUP_DEFAULTS = {
     "SourceRoot": "/data/archive", "StagingRoot": "/data/staging",
@@ -187,7 +202,29 @@ SETUP_DEFAULTS = {
     "DropboxRoot": "/data/dropbox", "OneDriveRoot": "/data/onedrive",
     "BatchGiB": "5", "StableSeconds": "120", "RescanMinutes": "360",
     "DeepRescanDays": "7", "BackupTimeoutHours": "24",
+    "NotifyUrl": "", "NotifyToken": "", "AlertStallHours": "6",
+    "AlertRepeatHours": "24",
 }
+
+def _alert_banner(info: dict) -> str:
+    summary = info.get("alerts") or {}
+    active = list(summary.get("active") or [])
+    if not active:
+        return ""
+    details = summary.get("details") or {}
+    rows = "".join(
+        f"<li><b>{_esc(ALERT_LABELS.get(kind, kind))}</b>: "
+        f"{_esc((details.get(kind) or {}).get('message') or '')}</li>"
+        for kind in active
+    )
+    hint = ("<p class=\"note\">Aktiviere Benachrichtigungen mit einer NotifyUrl "
+            "in der Einrichtung, damit dieser Alarm auch als Push-Nachricht "
+            "ankommt.</p>" if not summary.get("configured") else "")
+    return (
+        "<section class=\"alert-banner\" role=\"alert\">"
+        "<h2>Warnung: der Upload braucht Aufmerksamkeit</h2>"
+        f"<ul>{rows}</ul>{hint}</section>"
+    )
 
 
 def render_page(info: dict, log_lines=(), message: str = "",
@@ -250,6 +287,8 @@ def render_page(info: dict, log_lines=(), message: str = "",
             "<form method=\"post\" action=\"/api/sync\">"
             "<input type=\"hidden\" name=\"kind\" value=\"deep\">"
             "<button type=\"submit\">Vollabgleich jetzt</button></form>"
+            "<form method=\"post\" action=\"/api/notify/test\">"
+            "<button type=\"submit\">Testmeldung senden</button></form>"
             "</div></section>"
         )
         refresh = f"<meta http-equiv=\"refresh\" content=\"{REFRESH_SECONDS}\">"
@@ -300,7 +339,7 @@ def render_page(info: dict, log_lines=(), message: str = "",
         "<h1>Pixel Photo Uploader</h1>"
         f"<p class=\"sub\">v{_esc(info.get('version'))} &middot; App + Resilio "
         f"&middot; <span class=\"pill {css}\">{_esc(state)}</span></p>"
-        f"{note}{status_section}{actions}{setup}"
+        f"{_alert_banner(info)}{note}{status_section}{actions}{setup}"
         f"{watchdog_section}{pixel_section}"
         "<h2>Letzte Meldungen</h2><section>"
         f"<pre>{_esc(log)}</pre></section>"
@@ -408,6 +447,25 @@ def create_app() -> "FastAPI":
     async def sync_now(request: "Request") -> "RedirectResponse":
         handle_request_sync(_form(await request.body()))
         return RedirectResponse(url="/", status_code=303)
+
+    @app.post("/api/notify/test")
+    async def notify_test(request: "Request"):
+        from .config import load_config
+        try:
+            cfg = load_config()
+        except (FileNotFoundError, ValueError) as exc:
+            message, kind = f"Testmeldung nicht moeglich: {exc}", "err"
+        else:
+            try:
+                ok, detail = send_test_notification(cfg)
+            except Exception as exc:
+                ok, detail = False, str(exc)
+            message = ("Testmeldung gesendet." if ok
+                       else f"Testmeldung fehlgeschlagen: {detail}")
+            kind = "ok" if ok else "err"
+        if "application/json" in request.headers.get("accept", "").lower():
+            return {"ok": kind == "ok", "message": message}
+        return _page(message, kind)
 
     @app.get("/healthz")
     def healthz() -> dict:
