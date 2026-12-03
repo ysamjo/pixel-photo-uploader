@@ -20,6 +20,14 @@ MAX_DEEP_RESCAN_DAYS = 365
 DEFAULT_BACKUP_TIMEOUT_HOURS = 24
 MIN_BACKUP_TIMEOUT_HOURS = 1
 MAX_BACKUP_TIMEOUT_HOURS = 720
+# Stall notifications: when no verified receipt arrives for this long while
+# work is waiting, warn once and remind at most once per repeat interval.
+DEFAULT_ALERT_STALL_HOURS = 6
+MIN_ALERT_STALL_HOURS = 1
+MAX_ALERT_STALL_HOURS = 168
+DEFAULT_ALERT_REPEAT_HOURS = 24
+MIN_ALERT_REPEAT_HOURS = 0
+MAX_ALERT_REPEAT_HOURS = 168
 # A handful of reports is cheaper to follow than to re-walk the whole archive.
 BULK_PATH_LIMIT = 500
 
@@ -64,3 +72,7 @@ def lastscan_path() -> Path:
 
 def log_path() -> Path:
     return state_root() / "PixelPhotoUploader.log"
+
+
+def alert_state_path() -> Path:
+    return state_root() / "alert-state.json"

@@ -218,6 +218,82 @@ def test_watchdog_status_ist_frisch_und_enthaelt_keine_rohen_adb_fehler(tmp_path
     assert watchdog_status()["state"] == "unavailable"
 
 
+def test_setup_und_status_zeigen_benachrichtigungsfelder():
+    html = render_page(_info())
+    for name in ("NotifyUrl", "NotifyToken", "AlertStallHours", "AlertRepeatHours"):
+        assert f'name="{name}"' in html
+    assert "Testmeldung senden" in html
+    assert 'action="/api/notify/test"' in html
+
+
+def test_warnbanner_bei_aktiven_alarmen():
+    alerts = {
+        "configured": False, "active_count": 1, "active": ["upload_stall"],
+        "details": {"upload_stall": {"message": "Stillstand: seit 8 h kein Beleg"}},
+    }
+    html = render_page(_info(alerts=alerts))
+    assert "Warnung: der Upload braucht Aufmerksamkeit" in html
+    assert "Stillstand: seit 8 h kein Beleg" in html
+    assert "NotifyUrl" in html
+    assert "alert-banner" in html
+    assert "Warnung: der Upload" not in render_page(_info())
+
+
+def test_warnbanner_escapt_alarmtexte():
+    alerts = {"configured": True, "active_count": 1, "active": ["watchdog_alert"],
+              "details": {"watchdog_alert": {"message": "<img src=x onerror=alert(1)>"}}}
+    html = render_page(_info(alerts=alerts))
+    assert "&lt;img" in html and "<img" not in html
+
+
+def test_status_und_warnbanner_aus_gespeichertem_zustand(client, tmp_path, monkeypatch):
+    import json
+    from app import alert_state_path
+
+    form = {
+        "SourceRoot": str(tmp_path / "archive"), "StagingRoot": str(tmp_path / "staging"),
+        "ControlRoot": str(tmp_path / "control"), "NotifyUrl": "https://ntfy.sh/ppu",
+        "AlertStallHours": "6", "AlertRepeatHours": "24",
+    }
+    assert client.post("/api/setup", data=form).status_code == 200
+    status = client.get("/api/status").json()
+    assert status["setup"]["NotifyUrl"] == "https://ntfy.sh/ppu"
+    assert status["setup"]["AlertStallHours"] == "6"
+    assert status["alerts"]["configured"] is True
+    assert status["alerts"]["active_count"] == 0
+
+    alert_state_path().write_text(json.dumps({
+        "alerts": {"upload_stall": {"active": True, "since": None,
+                                    "last_sent": None, "last_error": None,
+                                    "message": "Stillstand: kein Beleg"}}
+    }), encoding="utf-8")
+    assert "Stillstand: kein Beleg" in client.get("/").text
+    assert client.get("/api/status").json()["alerts"]["active"] == ["upload_stall"]
+
+
+def test_testmeldung_ueber_http(client, tmp_path, monkeypatch):
+    from app.server import handle_setup
+
+    result = handle_setup({
+        "SourceRoot": str(tmp_path / "archive"), "StagingRoot": str(tmp_path / "staging"),
+        "ControlRoot": str(tmp_path / "control"), "NotifyUrl": "https://ntfy.sh/ppu",
+    })
+    assert result["ok"], result["message"]
+    calls = []
+    monkeypatch.setattr("app.server.send_test_notification",
+                        lambda cfg, **kw: (calls.append(cfg), (True, ""))[1])
+    page = client.post("/api/notify/test")
+    assert "Testmeldung gesendet." in page.text
+    assert len(calls) == 1
+    assert client.post("/api/notify/test",
+                       headers={"Accept": "application/json"}).json() == {
+        "ok": True, "message": "Testmeldung gesendet."}
+
+    monkeypatch.setattr("app.server.send_test_notification",
+                        lambda cfg, **kw: (False, "ntfy down"))
+    assert "fehlgeschlagen: ntfy down" in client.post("/api/notify/test").text
+
+
 def test_healthz_meldet_ok(client):
     from app import APP_VERSION
     resp = client.get("/healthz")

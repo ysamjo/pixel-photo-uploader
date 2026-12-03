@@ -94,6 +94,18 @@ def run_cycle(force_deep: bool = False, reason: str = "watch") -> bool:
     return False
 
 
+def _notify_alerts(consecutive_failures: int) -> None:
+    """Alarmauswertung darf den Watch-Loop nie unterbrechen."""
+    try:
+        from .alerts import evaluate_and_notify
+        from .config import load_config
+        evaluate_and_notify(load_config(), consecutive_failures=consecutive_failures)
+    except FileNotFoundError:  # not configured yet: nothing to watch
+        return
+    except Exception as exc:
+        write_log(f"Benachrichtigung konnte nicht geprueft werden: {exc}", "WARN")
+
+
 def _wait(seconds: float) -> float:
     """Sleep, but return early when the web UI queued a run. Seconds slept."""
     started = time.monotonic()
@@ -115,12 +127,15 @@ def watch(poll_seconds: int = 60, hang_seconds: float | None = None, *,
     stop = _start_stall_watchdog(limit, on_hang=on_hang)
     write_log(f"Watch started (poll every {interval}s, stall timeout {limit:.0f}s). Ctrl+C to stop.", "OK")
     cycles = 0
+    consecutive_failures = 0
     try:
         while max_cycles is None or cycles < max_cycles:
             kind = take_request()
             if kind == "deep":
                 write_log("Full archive pass requested from the web page.")
-            run_cycle(force_deep=(kind == "deep"))
+            ok = run_cycle(force_deep=(kind == "deep"))
+            consecutive_failures = 0 if ok else consecutive_failures + 1
+            _notify_alerts(consecutive_failures)
             cycles += 1
             if max_cycles is not None and cycles >= max_cycles:
                 break
