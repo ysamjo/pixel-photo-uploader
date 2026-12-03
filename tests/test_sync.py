@@ -166,3 +166,79 @@ def test_promote_unverified_to_completed_respects_threshold(tmp_path, monkeypatc
     promoted = store.promote_unverified_to_completed(unverified_file, completed_file, now=now)
     assert promoted == 0
     assert len(store.load_unverified(unverified_file)) == 1
+
+
+def test_abgeschlossene_datei_verschwindet_aus_dem_retry_register(tmp_path, monkeypatch):
+    """Reproduziert den Produktions-Bug: 983 Dateien standen gleichzeitig in
+    completed.csv und unverified.csv (Attempts=1).
+
+    expire_staged() schrieb eine bereits befoerderte Datei nachtraeglich zurueck
+    ins Register; select_and_stage_batch() uebersprang sie wegen des Ledgers und
+    promote_unverified_to_completed() raeumte sie wegen Attempts=1 nie auf.
+    """
+    _roots(tmp_path, monkeypatch)
+    unverified_file = tmp_path / "state" / "unverified.csv"
+    completed_file = tmp_path / "state" / "completed.csv"
+    now = datetime(2026, 10, 31, 12, 0, tzinfo=timezone.utc)
+    entry = {"Fingerprint": "AA-BEREITS-FERTIG", "Sha256": "h-done",
+             "RelativePath": "2026.09/done.jpg", "Size": "100"}
+    fps, hashes = store.load_completion_sets(completed_file)
+    assert store.add_completion(entry, fps, hashes, "Android receipt", completed_file)
+
+    ghost = {**entry, "Fingerprint": "aa-bereits-fertig", "Attempts": "1",
+             "FirstUnverifiedUtc": now.isoformat(), "LastAttemptUtc": now.isoformat(),
+             "RetryAfterUtc": now.isoformat(), "Reason": "No receipt within 24 h"}
+    real = {"Fingerprint": "fp-offen", "Sha256": "h-open",
+            "RelativePath": "2026.09/open.jpg", "Size": "200",
+            "FirstUnverifiedUtc": now.isoformat(), "LastAttemptUtc": now.isoformat(),
+            "RetryAfterUtc": now.isoformat(), "Attempts": "1",
+            "Reason": "No receipt within 24 h"}
+    store.save_unverified([ghost, real], unverified_file)
+
+    # promote laesst den Geist nicht in keep und bucht nichts doppelt.
+    assert store.promote_unverified_to_completed(
+        unverified_file, completed_file, now=now) == 0
+    remaining = {str(r["Fingerprint"]) for r in store.load_unverified(unverified_file)}
+    assert remaining == {"fp-offen"}
+    assert len(store.load_completion_sets(completed_file)[0]) == 1
+
+    # Auch mit genug Versuchen wird nur entfernt, nie ein zweites Mal gebucht.
+    store.save_unverified([{**ghost, "Attempts": "3"}], unverified_file)
+    assert store.promote_unverified_to_completed(
+        unverified_file, completed_file, now=now) == 0
+    assert store.load_unverified(unverified_file) == []
+    assert len(store.load_completion_sets(completed_file)[0]) == 1
+
+    # prune raeumt denselben Fall eigenstaendig und ist beim zweiten Lauf still.
+    store.save_unverified([ghost, real], unverified_file)
+    assert store.prune_completed_unverified(unverified_file, completed_file) == 1
+    assert [r["Fingerprint"] for r in store.load_unverified(unverified_file)] == ["fp-offen"]
+    assert store.prune_completed_unverified(unverified_file, completed_file) == 0
+
+
+def test_abgelaufene_handreichung_laesst_keinen_geist_im_register(tmp_path, monkeypatch):
+    """sync_once()-Reihenfolge: expire_staged() vor promote und prune danach.
+
+    Eine bereits abgeschlossene Datei, deren Handreichung nach 24 h ablaeuft,
+    landet am Ende nicht als Geistereintrag in unverified.csv.
+    """
+    archive, state = _roots(tmp_path, monkeypatch)
+    (archive / "2026.09").mkdir(parents=True)
+    (archive / "2026.09" / "a.jpg").write_bytes(b"a" * 100)
+    sync.sync_once()
+    staged = store.load_staged(state / "staged.json")
+    assert len(staged) == 1
+    entry = staged[0]
+    fps, hashes = store.load_completion_sets()
+    assert store.add_completion(
+        entry, fps, hashes, "Android receipt after confirmed Google Photos free-up")
+
+    aged = store.load_staged(state / "staged.json")
+    aged[0]["StagedUtc"] = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    store.save_staged(aged, state / "staged.json")
+
+    sync.sync_once()
+
+    assert store.load_unverified(state / "unverified.csv") == []
+    assert store.load_staged(state / "staged.json") == []
+    assert len(store.load_completion_sets()[0]) == 1

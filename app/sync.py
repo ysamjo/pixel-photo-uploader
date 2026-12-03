@@ -10,7 +10,8 @@ from .batches import (confirm_staged, expire_staged, handover_dir, migrate_aband
 from .config import load_config
 from .pipeline import run_import
 from .runner import acquire, holder, release, touch_heartbeat
-from .store import load_catalog, promote_unverified_to_completed, scan_decision, update_catalog
+from .store import (load_catalog, promote_unverified_to_completed,
+                    prune_completed_unverified, scan_decision, update_catalog)
 from .util import clamp, write_log
 from . import MAX_DEEP_RESCAN_DAYS, MIN_DEEP_RESCAN_DAYS
 
@@ -85,11 +86,17 @@ def sync_once(force_deep: bool = False, reason: str = "sync",
         migrate_abandoned_blocks()
         confirmed = confirm_staged(cfg)
         refused = settle_refused(cfg)
-        promoted = promote_unverified_to_completed()
+        # Abgelaufene Handreichungen zuerst: expire_staged() kann eine bereits
+        # abgeschlossene Datei mit Attempts=1 zurueck ins Register schreiben.
+        # Danach befoerdert promote nur, was noch offen ist - und prune raeumt
+        # jeden Rest, der schon im Ledger steht, damit das Register nie wieder
+        # abgeschlossene Fingerabdruecke zeigt.
         blocked = expire_staged(cfg)
+        promoted = promote_unverified_to_completed()
         # Belege zuerst, dann auffuellen: was gerade abgerechnet ist, braucht keine
         # Kopie zurueck ins Archiv-Regal.
         repair_batches(cfg)
+        prune_completed_unverified()
         touch_heartbeat("stage")
         staged_count = select_and_stage_batch(cfg)
         return {"import": result, "catalog_files": len(catalog),
