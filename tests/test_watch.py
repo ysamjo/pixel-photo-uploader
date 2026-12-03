@@ -100,3 +100,15 @@ def test_stall_watchdog_greift_nicht_wenn_fortschritt_gemeldet_wird(tmp_path, mo
     monkeypatch.setattr(watch, "sync_once", active_sync)
     watch.watch(poll_seconds=0, hang_seconds=0.09, on_hang=lambda: calls.append(True), max_cycles=1)
     assert calls == []
+
+
+def test_blocking_lock_zaehlt_nicht_als_watcher_fehler(tmp_path, monkeypatch):
+    _roots(tmp_path, monkeypatch)
+    seen = []
+    monkeypatch.setattr(watch, "_notify_alerts", lambda n: seen.append(n))
+    assert runner.acquire("manual")
+    try:
+        watch.watch(poll_seconds=0, hang_seconds=5.0, max_cycles=4)
+    finally:
+        runner.release()
+    assert seen == [0, 0, 0, 0]

@@ -130,7 +130,11 @@ def test_pixel_offline_bei_frischem_log_wartet_die_frist_ab(env):
     records = []
     result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
     assert result["sent"] == []
-    assert json.loads(alert_state_path().read_text())["offline_since"] is not None
+    # Erst wenn das Log die Stillstandsfrist ueberschreitet, meldet stale den Ausfall.
+    later = evaluate_and_notify(env.cfg, now=env.now + timedelta(hours=7),
+                                urlopen=_urlopen(records))
+    assert later["sent"] == ["pixel_offline"]
+    assert "Wächter" in _text(records[0])
 
 
 def test_watchdog_alert_und_watcher_error_sind_sofort(env):
@@ -289,3 +293,40 @@ def test_send_notification_faengt_url_fehler():
                                 urlopen=lambda *a, **k: None)
     # Ungueltige URL darf den Watch-Loop nicht unterbrechen.
     assert ok is False and err
+
+
+def test_frisches_companion_log_verhindert_pixel_offline_fehlalarm(env):
+    """Lebt der Companion per Resilio (z. B. nach DHCP-IP-Wechsel), darf ADB-offline nicht warnen."""
+    records = []
+    log = env.control / "companion-log.txt"
+
+    def tick(moment):
+        wd_dir = env.state / "photos-watchdog"
+        wd_dir.mkdir(exist_ok=True)
+        (wd_dir / "photos-watchdog-status.json").write_text(json.dumps({
+            "state": "offline", "message": "offline", "observedAt": moment.timestamp(),
+        }), encoding="utf-8")
+        log.write_text("ok\n", encoding="utf-8")
+        mt = (moment - timedelta(seconds=30)).timestamp()
+        os.utime(log, (mt, mt))
+        return evaluate_and_notify(env.cfg, now=moment, urlopen=_urlopen(records))
+
+    assert tick(env.now)["sent"] == []
+    later = tick(env.now + timedelta(hours=8))
+    assert later["sent"] == []
+    assert later["active"] == []
+
+
+def test_katalog_offene_datei_loest_upload_stall_aus(env):
+    """Auch ohne staged/due meldet eine wartende stabile Katalogdatei Stillstand."""
+    from app import catalog_path
+    records = []
+    catalog_path().write_text(
+        "Fingerprint,RelativePath,Size,LastWriteUtc,Stable,Sha256\n"
+        "fp-cat-1,2026.12/a.jpg,100,2026-12-01T00:00:00+00:00,True,\n",
+        encoding="utf-8",
+    )
+    assert evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))["sent"] == []
+    result = evaluate_and_notify(env.cfg, now=env.now + timedelta(hours=7),
+                                 urlopen=_urlopen(records))
+    assert result["sent"] == ["upload_stall"]

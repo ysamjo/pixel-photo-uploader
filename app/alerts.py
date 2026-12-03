@@ -23,13 +23,26 @@ from .util import clamp, write_log
 ALERT_KINDS = ("pixel_offline", "watchdog_alert", "upload_stall", "watcher_error")
 LABELS = {
     "pixel_offline": "Pixel nicht erreichbar",
-    "watchdog_alert": "Google-Fotos-Waechter meldet Alarm",
+    "watchdog_alert": "Google-Fotos-Wächter meldet Alarm",
     "upload_stall": "Upload-Stillstand",
     "watcher_error": "Watcher-Fehler",
 }
 RETRY_AFTER_ERROR = timedelta(minutes=15)
 WATCHDOG_FRESH_SECONDS = 150
 TITLE = "Pixel Photo Uploader"
+
+# Datei-Caches nach (Pfad, mtime_ns, size), damit 180k-Eintraege-CSVs nicht
+# im 60-s-Takt unnoetig komplett geparst werden.
+_RECEIPT_CACHE: dict[tuple[str, int, int], datetime | None] = {}
+_OPEN_WORK_CACHE: dict[tuple, bool] = {}
+
+
+def _file_sig(path: Path) -> tuple[str, int, int]:
+    try:
+        st = path.stat()
+        return (str(path), st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (str(path), -1, -1)
 
 
 def _now_dt(now: datetime | float | None = None) -> datetime:
@@ -131,16 +144,28 @@ def _last_verified_receipt(cfg: dict) -> datetime | None:
     from .night_report import RECEIPT_REASON
 
     stamps: list[datetime] = []
-    try:
-        with completed_path().open(newline="", encoding="utf-8") as fh:
-            for row in csv.DictReader(fh):
-                if str(row.get("Reason", "")) != RECEIPT_REASON:
-                    continue
-                stamp = _parse(row.get("CompletedUtc"))
-                if stamp:
-                    stamps.append(stamp)
-    except (OSError, ValueError):
-        pass
+    comp_file = completed_path()
+    sig = _file_sig(comp_file)
+    if sig in _RECEIPT_CACHE:
+        cached = _RECEIPT_CACHE[sig]
+        if cached is not None:
+            stamps.append(cached)
+    else:
+        ledger_max: datetime | None = None
+        try:
+            with comp_file.open(newline="", encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    if str(row.get("Reason", "")) != RECEIPT_REASON:
+                        continue
+                    stamp = _parse(row.get("CompletedUtc"))
+                    if stamp and (ledger_max is None or stamp > ledger_max):
+                        ledger_max = stamp
+        except (OSError, ValueError):
+            pass
+        _RECEIPT_CACHE.clear()
+        _RECEIPT_CACHE[sig] = ledger_max
+        if ledger_max is not None:
+            stamps.append(ledger_max)
     root = str(cfg.get("ControlRoot", "") or "").strip()
     if root:
         try:
@@ -150,6 +175,31 @@ def _last_verified_receipt(cfg: dict) -> datetime | None:
         except OSError:
             pass
     return max(stamps) if stamps else None
+
+
+def _has_open_stable_work() -> bool:
+    """Prueft mit Datei-Signatur-Cache, ob noch stabile Katalogdateien offen sind."""
+    from . import blocked_path, catalog_path, unverified_path
+    from .store import (blocked_fingerprints, load_catalog, load_completion_sets,
+                        unverified_fingerprints)
+
+    sig = (_file_sig(catalog_path()), _file_sig(completed_path()),
+           _file_sig(blocked_path()), _file_sig(unverified_path()))
+    if sig in _OPEN_WORK_CACHE:
+        return _OPEN_WORK_CACHE[sig]
+    fps, _ = load_completion_sets()
+    blocked = blocked_fingerprints()
+    unverified = unverified_fingerprints()
+    has_open = any(
+        str(e.get("Stable")) == "True"
+        and str(e.get("Fingerprint", "")).lower() not in fps
+        and str(e.get("Fingerprint", "")).lower() not in blocked
+        and str(e.get("Fingerprint", "")).lower() not in unverified
+        for e in load_catalog()
+    )
+    _OPEN_WORK_CACHE.clear()
+    _OPEN_WORK_CACHE[sig] = has_open
+    return has_open
 
 
 def _work_waiting_since(staged: list[dict], due: list[dict],
@@ -174,45 +224,46 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
     wd_state = watchdog["state"]
 
     if wd_state in ("offline", "stale"):
-        since = _parse(state.get("offline_since")) or now
-        # Ein Pixel, das seit Tagen schweigt, soll sofort gemeldet werden: die
-        # letzte Zeile des Companion-Logs ist der juengste Lebensbeweis.
         logged = _companion_mtime(cfg)
-        if logged and logged < since:
-            since = logged
-        if since > now:
-            since = now
-        state["offline_since"] = since.isoformat()
-        hours = (now - since).total_seconds() / 3600
-        if hours >= stall_h:
-            found["pixel_offline"] = (
-                since,
-                f"Pixel ist seit {hours:.0f} h nicht erreichbar ({wd_state}). "
-                "Verbindung, Strom und Freigabe pruefen.",
-            )
+        if logged and logged > now:
+            logged = now
+        if logged and (now - logged).total_seconds() / 3600 < stall_h:
+            # Frisches Companion-Log belegt, dass das Pixel per Resilio aktiv ist
+            # (z. B. nach DHCP-IP-Wechsel oder gestopptem Watchdog-Container).
+            state["offline_since"] = None
+        else:
+            since = _parse(state.get("offline_since")) or now
+            # Ein Pixel, das seit Tagen schweigt, soll sofort gemeldet werden: die
+            # letzte Zeile des Companion-Logs ist der juengste Lebensbeweis.
+            if logged and logged < since:
+                since = logged
+            if since > now:
+                since = now
+            state["offline_since"] = since.isoformat()
+            hours = (now - since).total_seconds() / 3600
+            if hours >= stall_h:
+                if wd_state == "stale":
+                    msg = (f"Google-Fotos-Wächter meldet sich nicht mehr und vom Pixel "
+                           f"kam seit {hours:.0f} h kein Lebenszeichen. Container und Pixel prüfen.")
+                else:
+                    msg = (f"Pixel ist seit {hours:.0f} h nicht erreichbar (offline). "
+                           "Verbindung, Strom und Freigabe prüfen.")
+                found["pixel_offline"] = (since, msg)
     else:
         state["offline_since"] = None
 
     if wd_state == "alert":
         detail = watchdog["message"] or "Google Fotos bleibt ohne Fortschritt."
         found["watchdog_alert"] = (
-            now, f"Google-Fotos-Waechter meldet: {detail} Am Geraet pruefen.",
+            now, f"Google-Fotos-Wächter meldet: {detail} Am Gerät prüfen.",
         )
 
-    from .store import (blocked_fingerprints, due_unverified, load_catalog,
-                        load_completion_sets, load_staged, unverified_fingerprints)
+    from .store import due_unverified, load_staged
 
     staged = load_staged()
     due = due_unverified(now=now)
-    fps, _ = load_completion_sets()
-    blocked = blocked_fingerprints()
-    unverified = unverified_fingerprints()
-    open_stable = [e for e in load_catalog()
-                   if str(e.get("Stable")) == "True"
-                   and str(e.get("Fingerprint", "")).lower() not in fps
-                   and str(e.get("Fingerprint", "")).lower() not in blocked
-                   and str(e.get("Fingerprint", "")).lower() not in unverified]
-    if staged or due or open_stable:
+    has_work = bool(staged or due) or _has_open_stable_work()
+    if has_work:
         candidate = _work_waiting_since(staged, due, now)
         known = _parse(state.get("work_waiting_since"))
         since = min(known, candidate) if known else candidate
@@ -223,6 +274,8 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
             receipt = max(receipt, saved_receipt)
         elif not receipt:
             receipt = saved_receipt
+        if receipt and receipt > now:
+            receipt = now
         if receipt:
             state["last_receipt_at"] = receipt.isoformat()
         # Ohne ever gemessenen Beleg beginnt die Ruhezeit mit der ersten
@@ -234,7 +287,7 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
             found["upload_stall"] = (
                 since,
                 f"Stillstand: Seit {wait_h:.0f} h wartet Arbeit, aber seit "
-                f"{quiet_h:.0f} h kam kein bestaetigter Rueckbeleg vom Pixel.",
+                f"{quiet_h:.0f} h kam kein bestätigter Rückbeleg vom Pixel.",
             )
     else:
         state["work_waiting_since"] = None
@@ -242,7 +295,7 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
     if failures >= 3:
         found["watcher_error"] = (
             now, f"Watcher meldet {failures} aufeinanderfolgende Fehler; "
-                 "Bitte die letzten Meldungen pruefen.",
+                 "bitte die letzten Meldungen prüfen.",
         )
     return found
 
@@ -255,9 +308,10 @@ def _error_cooldown(entry: dict, now: datetime) -> bool:
 
 
 def _deliver(url: str, token: str, title: str, message: str, kind: str,
+             priority: str = "high", tags: str = "warning",
              urlopen=None) -> tuple[bool, str]:
-    return send_notification(url, title, message, token=token, kind=kind,
-                             urlopen=urlopen)
+    return send_notification(url, title, message, token=token, priority=priority,
+                             tags=tags, kind=kind, urlopen=urlopen)
 
 
 def evaluate_and_notify(cfg: dict, *, consecutive_failures: int = 0,
@@ -282,7 +336,9 @@ def evaluate_and_notify(cfg: dict, *, consecutive_failures: int = 0,
             if entry.get("active") and entry.get("last_sent"):
                 ok, err = _deliver(url, token, f"{TITLE}: Entwarnung",
                                    f"Entwarnung: {LABELS[kind]} behoben.",
-                                   "clear", urlopen=urlopen) if url else (True, "")
+                                   "clear", priority="default",
+                                   tags="white_check_mark",
+                                   urlopen=urlopen) if url else (True, "")
                 if ok:
                     entry.update(active=False, since=None,
                                  last_sent=current.isoformat(),
@@ -296,7 +352,7 @@ def evaluate_and_notify(cfg: dict, *, consecutive_failures: int = 0,
                               f"werden: {err}", "WARN")
             else:
                 entry.update(active=False, since=None, last_error=None,
-                             last_attempt=None)
+                             last_attempt=None, message="")
             continue
 
         since, message = hit
@@ -418,13 +474,14 @@ def _build_request(url: str, title: str, message: str, *, token: str,
 
 def send_notification(url: str, title: str, message: str, *, token: str = "",
                       priority: str = "high", tags: str = "warning",
-                      kind: str = "alert", urlopen=None) -> tuple[bool, str]:
+                      kind: str = "alert", timeout: float = 15,
+                      urlopen=None) -> tuple[bool, str]:
     """Ein Kanal, vier Ziele: Telegram, Discord/Slack/HA-JSON, ntfy/generisch."""
     opener = urlopen or urllib.request.urlopen
     try:
         request = _build_request(url, title, message, token=token,
                                  priority=priority, tags=tags, kind=kind)
-        response = opener(request, timeout=15)
+        response = opener(request, timeout=timeout)
         close = getattr(response, "close", None)
         if callable(close):
             close()
@@ -439,6 +496,24 @@ def send_notification(url: str, title: str, message: str, *, token: str = "",
         return False, str(exc)
 
 
+def notify_hang(phase: str, age_seconds: float, *, urlopen=None) -> None:
+    """Best-effort Push direkt vor dem Selbst-Neustart bei einem Watcher-Haenger."""
+    try:
+        from .config import load_config
+        cfg = load_config()
+    except Exception:
+        return
+    url = str(cfg.get("NotifyUrl", "") or "").strip()
+    if not url:
+        return
+    token = str(cfg.get("NotifyToken", "") or "").strip()
+    send_notification(
+        url, f"{TITLE}: Warnung",
+        f"Watcher hing in Phase '{phase}' fuer {age_seconds:.0f} s ohne Fortschritt "
+        "und startet sich neu.",
+        token=token, kind="watcher_error", timeout=5, urlopen=urlopen)
+
+
 def send_test_notification(cfg: dict, *, urlopen=None) -> tuple[bool, str]:
     """Manueller Test aus der Web-UI; aendert keinen Alarmzustand."""
     url = str(cfg.get("NotifyUrl", "") or "").strip()
@@ -448,4 +523,4 @@ def send_test_notification(cfg: dict, *, urlopen=None) -> tuple[bool, str]:
     return send_notification(
         url, f"{TITLE}: Testmeldung",
         "Testmeldung des Pixel Photo Uploaders. Benachrichtigungen sind eingerichtet.",
-        token=token, kind="test", urlopen=urlopen)
+        token=token, priority="default", tags="bell", kind="test", urlopen=urlopen)

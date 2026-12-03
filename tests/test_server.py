@@ -283,6 +283,8 @@ def test_testmeldung_ueber_http(client, tmp_path, monkeypatch):
     monkeypatch.setattr("app.server.send_test_notification",
                         lambda cfg, **kw: (calls.append(cfg), (True, ""))[1])
     page = client.post("/api/notify/test")
+    assert page.status_code == 200
+    assert "text/html" in page.headers["content-type"]
     assert "Testmeldung gesendet." in page.text
     assert len(calls) == 1
     assert client.post("/api/notify/test",
@@ -299,3 +301,27 @@ def test_healthz_meldet_ok(client):
     resp = client.get("/healthz")
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "version": APP_VERSION}
+
+
+def test_notify_token_nicht_im_klartext_und_ungueltige_stunden_sicher(client, tmp_path):
+    from app.config import load_config, save_config_atomic
+
+    form = {
+        "SourceRoot": str(tmp_path / "archive"), "StagingRoot": str(tmp_path / "staging"),
+        "ControlRoot": str(tmp_path / "control"), "NotifyUrl": "https://ntfy.sh/ppu",
+        "NotifyToken": "top-secret-token",
+    }
+    assert client.post("/api/setup", data=form).status_code == 200
+    status = client.get("/api/status").json()
+    assert status["setup"]["NotifyToken"] == ""
+    assert status["setup"]["NotifyTokenSet"] is True
+    page_html = client.get("/").text
+    assert "top-secret-token" not in page_html
+    assert 'type="password" name="NotifyToken"' in page_html
+
+    cfg = load_config()
+    cfg["AlertStallHours"] = "6h"
+    save_config_atomic(cfg)
+    status2 = client.get("/api/status").json()
+    assert status2["configured"] is True
+    assert status2["setup"]["AlertStallHours"] == "6"

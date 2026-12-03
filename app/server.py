@@ -19,10 +19,13 @@ try:
 except ImportError:  # pragma: no cover
     FastAPI = Request = None  # type: ignore
 
-from . import APP_VERSION
+from . import (APP_VERSION, DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOURS,
+               MAX_ALERT_REPEAT_HOURS, MAX_ALERT_STALL_HOURS,
+               MIN_ALERT_REPEAT_HOURS, MIN_ALERT_STALL_HOURS)
 from . import log_path as default_log_path
 from . import runner
 from .alerts import LABELS as ALERT_LABELS
+from .alerts import _hours as _alert_hours
 from .alerts import alert_summary, send_test_notification
 from .setup import apply_setup
 
@@ -66,9 +69,11 @@ def overview(cfg: dict) -> dict:
         "DeepRescanDays": str(int(deep_rescan_days(cfg))),
         "BackupTimeoutHours": f"{backup_timeout_hours(cfg):g}",
         "NotifyUrl": str(cfg.get("NotifyUrl", "") or ""),
-        "NotifyToken": str(cfg.get("NotifyToken", "") or ""),
-        "AlertStallHours": f"{float(cfg.get('AlertStallHours', 6)):g}",
-        "AlertRepeatHours": f"{float(cfg.get('AlertRepeatHours', 24)):g}",
+        # Token niemals im Klartext ueber /api/status oder HTML-Formular ausliefern.
+        "NotifyToken": "",
+        "NotifyTokenSet": bool(str(cfg.get("NotifyToken", "") or "").strip()),
+        "AlertStallHours": f"{_alert_hours(cfg, 'AlertStallHours', DEFAULT_ALERT_STALL_HOURS, MIN_ALERT_STALL_HOURS, MAX_ALERT_STALL_HOURS):g}",
+        "AlertRepeatHours": f"{_alert_hours(cfg, 'AlertRepeatHours', DEFAULT_ALERT_REPEAT_HOURS, MIN_ALERT_REPEAT_HOURS, MAX_ALERT_REPEAT_HOURS):g}",
     }
     return {
         "version": APP_VERSION,
@@ -302,12 +307,24 @@ def render_page(info: dict, log_lines=(), message: str = "",
     saved.update({str(k): str(v) for k, v in (info.get("setup") or {}).items()})
     typed = dict(saved)
     typed.update({str(k): str(v) for k, v in (values or {}).items()})
-    fields = "".join(
-        f"<label>{_esc(label)}</label>"
-        f"<input name=\"{name}\" value=\"{_esc(typed.get(name, ''))}\""
-        f"{' required' if required else ''}>"
-        for name, label, required in SETUP_FIELDS
-    )
+    token_set = bool((info.get("setup") or {}).get("NotifyTokenSet"))
+    field_parts = []
+    for name, label, required in SETUP_FIELDS:
+        req = " required" if required else ""
+        if name == "NotifyToken":
+            placeholder = (" placeholder=\"Gespeichert (leer lassen zum Beibehalten)\""
+                           if token_set else "")
+            field_parts.append(
+                f"<label>{_esc(label)}</label>"
+                f"<input type=\"password\" name=\"{name}\" value=\"\""
+                f" autocomplete=\"off\"{placeholder}{req}>"
+            )
+        else:
+            field_parts.append(
+                f"<label>{_esc(label)}</label>"
+                f"<input name=\"{name}\" value=\"{_esc(typed.get(name, ''))}\"{req}>"
+            )
+    fields = "".join(field_parts)
     setup = (
         "<h2>Einrichtung</h2><section><details" + setup_open + ">"
         "<summary class=\"note\">Pfade und Groessen setzen (einmalig)</summary>"
@@ -449,12 +466,12 @@ def create_app() -> "FastAPI":
         return RedirectResponse(url="/", status_code=303)
 
     @app.post("/api/notify/test")
-    async def notify_test(request: "Request"):
+    def notify_test(request: "Request"):
         from .config import load_config
         try:
             cfg = load_config()
         except (FileNotFoundError, ValueError) as exc:
-            message, kind = f"Testmeldung nicht moeglich: {exc}", "err"
+            message, kind = f"Testmeldung nicht möglich: {exc}", "err"
         else:
             try:
                 ok, detail = send_test_notification(cfg)
@@ -465,7 +482,7 @@ def create_app() -> "FastAPI":
             kind = "ok" if ok else "err"
         if "application/json" in request.headers.get("accept", "").lower():
             return {"ok": kind == "ok", "message": message}
-        return _page(message, kind)
+        return HTMLResponse(_page(message, kind))
 
     @app.get("/healthz")
     def healthz() -> dict:

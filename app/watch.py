@@ -69,6 +69,11 @@ def _start_stall_watchdog(hang_seconds: float, *,
             )
             _dump_stacks()
             release()
+            try:
+                from .alerts import notify_hang
+                notify_hang(phase, age)
+            except Exception:
+                pass
             action()
             return
 
@@ -76,22 +81,28 @@ def _start_stall_watchdog(hang_seconds: float, *,
     return stop
 
 
-def run_cycle(force_deep: bool = False, reason: str = "watch") -> bool:
-    """One pass over everything. False when this pass failed or was skipped."""
+def _run_cycle_outcome(force_deep: bool = False, reason: str = "watch") -> str:
+    """One pass over everything. Returns 'ok', 'skipped' (lock busy), or 'error'."""
     global _folders_ok
     touch_heartbeat("cycle")
     try:
         sync_once(force_deep=force_deep, reason=reason, verify_folders=not _folders_ok)
         _folders_ok = True
-        return True
+        return "ok"
     except BlockingIOError as exc:
         write_log(f"{exc} This pass is skipped.")
+        return "skipped"
     except Exception as exc:  # keep the container alive, log and retry
         _folders_ok = False
         write_log(f"Cycle failed, retrying: {exc}", "ERROR")
+        return "error"
     finally:
         touch_heartbeat("idle", force_disk=True)
-    return False
+
+
+def run_cycle(force_deep: bool = False, reason: str = "watch") -> bool:
+    """One pass over everything. False when this pass failed or was skipped."""
+    return _run_cycle_outcome(force_deep=force_deep, reason=reason) == "ok"
 
 
 def _notify_alerts(consecutive_failures: int) -> None:
@@ -133,8 +144,11 @@ def watch(poll_seconds: int = 60, hang_seconds: float | None = None, *,
             kind = take_request()
             if kind == "deep":
                 write_log("Full archive pass requested from the web page.")
-            ok = run_cycle(force_deep=(kind == "deep"))
-            consecutive_failures = 0 if ok else consecutive_failures + 1
+            outcome = _run_cycle_outcome(force_deep=(kind == "deep"))
+            if outcome == "ok":
+                consecutive_failures = 0
+            elif outcome == "error":
+                consecutive_failures += 1
             _notify_alerts(consecutive_failures)
             cycles += 1
             if max_cycles is not None and cycles >= max_cycles:

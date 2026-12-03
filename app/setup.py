@@ -87,7 +87,17 @@ def apply_setup(values: dict) -> dict:
                              DEFAULT_ALERT_REPEAT_HOURS, errors),
                      MIN_ALERT_REPEAT_HOURS, MAX_ALERT_REPEAT_HOURS)
     notify_url = _notify_url(values, errors)
-    notify_token = str(values.get("NotifyToken", "")).strip()
+    raw_token = str(values.get("NotifyToken", ""))
+    notify_token = raw_token.strip()
+    if any(ch in raw_token for ch in ("\r", "\n")):
+        errors.append("NotifyToken must not contain line breaks.")
+        notify_token = ""
+    elif notify_token:
+        try:
+            notify_token.encode("latin-1")
+        except UnicodeEncodeError:
+            errors.append("NotifyToken must contain ASCII/Latin-1 characters only.")
+            notify_token = ""
 
     cfg = dict(DEFAULTS)
     existing = config_path()
@@ -99,6 +109,14 @@ def apply_setup(values: dict) -> dict:
             cfg.update(saved)
         except (OSError, ValueError) as exc:
             errors.append(f"Existing config could not be preserved: {exc}")
+    # Leeres Passwortfeld im Web-Formular erhaelt ein bestehendes Token, solange
+    # NotifyUrl aktiv bleibt; wird NotifyUrl geleert, verschwindet auch das Token.
+    if not notify_url:
+        effective_token = ""
+    elif notify_token:
+        effective_token = notify_token
+    else:
+        effective_token = str(cfg.get("NotifyToken", "") or "").strip()
     cfg.update({
         "TransportMode": "App", "ConnectionMode": "App",
         "ImportEnabled": has_clouds and has_inbox,
@@ -110,7 +128,7 @@ def apply_setup(values: dict) -> dict:
         "BatchGiB": batch, "StableMinutes": stable_s / 60,
         "RescanMinutes": int(rescan), "DeepRescanDays": int(deep_days),
         "BackupTimeoutHours": timeout_h,
-        "NotifyUrl": notify_url, "NotifyToken": notify_token,
+        "NotifyUrl": notify_url, "NotifyToken": effective_token,
         "AlertStallHours": stall_h, "AlertRepeatHours": repeat_h,
     })
     if not errors:
