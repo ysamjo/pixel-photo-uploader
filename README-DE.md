@@ -71,6 +71,7 @@ app/                       Python-Kern
   sync.py                  Sync-Durchlauf & Zähler
   runner.py                Job-Sperre & Sync-Anforderung
   watch.py                 Hintergrund-Watcher (Polling)
+  alerts.py                Stillstands- und Ausfall-Benachrichtigungen (ntfy/Telegram/Webhook)
   server.py                Web-UI (Status, Setup, Manuelle Aktionen)
   cli.py                   Kommandozeile (setup, sync, status, watch)
 android/                   Android Companion-App (PixelPhotoCompanion)
@@ -86,17 +87,17 @@ tests/                     pytest-Suite (kein Netzwerk nötig)
 Entweder direkt auf dem ZimaOS-NAS bauen:
 ```bash
 cd /DATA/AppData/pixel-photo-uploader
-docker build -t pixel-photo-uploader:3.3.31 .
+docker build -t pixel-photo-uploader:3.3.32 .
 ```
 
 Oder vom Entwicklungsrechner übertragen:
 ```bash
 # Auf dem Mac/PC:
-docker save pixel-photo-uploader:3.3.31 | gzip > pixel-photo-uploader-3.3.31.tar.gz
-scp pixel-photo-uploader-3.3.31.tar.gz user@<ZIMAOS-IP>:/DATA/AppData/pixel-photo-uploader/
+docker save pixel-photo-uploader:3.3.32 | gzip > pixel-photo-uploader-3.3.32.tar.gz
+scp pixel-photo-uploader-3.3.32.tar.gz user@<ZIMAOS-IP>:/DATA/AppData/pixel-photo-uploader/
 
 # Auf ZimaOS via SSH:
-docker load < /DATA/AppData/pixel-photo-uploader/pixel-photo-uploader-3.3.31.tar.gz
+docker load < /DATA/AppData/pixel-photo-uploader/pixel-photo-uploader-3.3.32.tar.gz
 ```
 
 ### 2. Im ZimaOS App-Manager installieren
@@ -119,6 +120,21 @@ Die fertige APK liegt unter:
 [`android/PixelPhotoCompanion/app/build/outputs/apk/debug/app-debug.apk`](android/PixelPhotoCompanion/app/build/outputs/apk/debug/app-debug.apk)
 
 Auf dem Pixel installieren, Berechtigungen für Speicher und Barrierefreiheit (für Google Fotos Status-Erkennung) erteilen.
+
+### 5. Benachrichtigungen bei Upload-Stillstand einrichten
+
+In der Web-UI unter **Einrichtung** kann eine `Benachrichtigungs-URL` (`NotifyUrl`) hinterlegt werden:
+- **ntfy** (z. B. `https://ntfy.sh/<eigenes-topic>` — empfohlen für Android-Push, optional mit Bearer-Token)
+- **Telegram** (`https://api.telegram.org/bot<TOKEN>/sendMessage?chat_id=<CHAT_ID>`)
+- **Discord / Slack / Home-Assistant-Webhook** (JSON-POST bei `/api/webhooks/`, `hooks.slack.com`, `/api/webhook/` oder `?format=json`)
+
+Gemeldet werden (inkl. sichtbarem Warnbanner in der Web-UI und einmaliger Entwarnung bei Behebung):
+- **Upload-Stillstand**: offene/gestagete Arbeit wartet mindestens `AlertStallHours` (Standard: 6 h) ohne echten Pixel-Rückbeleg (reine „Assumed completed“-Einträge zählen nicht; bei leerer Queue kein Fehlalarm).
+- **Pixel nicht erreichbar**: Google-Fotos-Wächter meldet `offline`/`stale` und `companion-log.txt` ist ebenfalls älter als `AlertStallHours`.
+- **Wächter-Alarm**: Google Fotos hängt oder Pixel ist gesperrt.
+- **Watcher-Fehler / Hänger**: 3 aufeinanderfolgende Zyklusfehler oder Selbst-Neustart nach Hänger.
+
+Mit **Testmeldung senden** in der Web-UI lässt sich die Zustellung direkt prüfen.
 
 ## Lokale Entwicklung & Tests (Mac / PC)
 

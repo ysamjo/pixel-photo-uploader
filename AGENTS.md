@@ -27,6 +27,8 @@ unbegrenztem Original-Qualitäts-Speicherplatz):
 - Companion 1.2.7 setzt vorübergehende Fehler automatisch nach 5/15/30 Minuten zurück; der laufende Batch und seine Timeout-Uhr bleiben erhalten. Fehlende Voraussetzungen und 72-h-Timeout benötigen weiterhin einen Eingriff.
 
 - Optionaler ADB-Wächter: `app.photos_watchdog`, eigener Docker-Dienst `photos-watchdog` aus demselben Uploader-Image. Ein Google-Fotos-Neustart pro Batch nach 30 Minuten ohne Fortschritt; danach Wartezeit und sichtbare Warnung. **Niemals das Pixel rebooten ohne ausdrückliche Freigabe:** Kabel/Stromversorgung und WLAN-ADB sind speziell. Liveprüfung benötigt ADB zum Pixel 1; siehe `PHOTOS-WATCHDOG-DE.md`.
+- Stillstands-Benachrichtigungen: `app.alerts` prüft im Watcher-Zyklus auf Upload-Stillstand (nur echte Pixel-Rückbelege zählen, kein Fehlalarm bei leerer Queue), Pixel-Ausfall (mit `companion-log.txt` als Lebensbeweis gegen ADB-IP-Wechsel), Wächter-Alarm und Watcher-Fehler/Hänger. Konfiguration über `NotifyUrl`, `NotifyToken`, `AlertStallHours` (Standard 6 h) und `AlertRepeatHours` (Standard 24 h) in der Web-UI (ntfy, Telegram, Discord/Slack/HA-Webhook) samt Test-Button (`POST /api/notify/test`) und Warnbanner.
+- `prune_completed_unverified()` + `expire_staged()` vor `promote_unverified_to_completed()` in `app.sync` verhindern, dass bereits abgeschlossene Fingerprints als Geistereinträge in `unverified.csv` verbleiben.
 
 ## Konventionen
 

@@ -183,3 +183,14 @@ def test_alle_dienste_haben_healthcheck_und_neustart(compose):
         service = compose["services"][name]
         assert service["restart"] in {"unless-stopped", "always"}
         assert service["healthcheck"]["test"][0] == "CMD"
+
+
+def test_compose_versionen_entsprechen_app_version(compose, casaos):
+    from app import APP_VERSION
+    expected_image = f"pixel-photo-uploader:{APP_VERSION}"
+    assert casaos["version"] == APP_VERSION
+    for dienst in compose["services"].values():
+        assert dienst["image"] == expected_image
+    lokal = _load(COMPOSE_LOCAL)
+    for dienst in lokal["services"].values():
+        assert dienst["image"] == expected_image

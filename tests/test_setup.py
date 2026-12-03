@@ -73,6 +73,49 @@ def test_groesse_und_stabilitaet_bleiben_im_erlaubten_band(tmp_path, monkeypatch
     assert cfg["DeepRescanDays"] == 1
 
 
+def test_benachrichtigungsfelder_werden_gespeichert_und_geklemmt(tmp_path, monkeypatch):
+    monkeypatch.setenv("PPU_STATE_DIR", str(tmp_path / "state"))
+    result = apply_setup(_values(tmp_path, NotifyUrl=" https://ntfy.sh/mein-topic ",
+                                 NotifyToken="  geheim  ", AlertStallHours="5000",
+                                 AlertRepeatHours="-3"))
+    assert result["ok"], result["errors"]
+    cfg = load_config()
+    assert cfg["NotifyUrl"] == "https://ntfy.sh/mein-topic"
+    assert cfg["NotifyToken"] == "geheim"
+    assert cfg["AlertStallHours"] == 168
+    assert cfg["AlertRepeatHours"] == 0
+
+    apply_setup(_values(tmp_path, NotifyUrl="", NotifyToken="",
+                        AlertStallHours="0", AlertRepeatHours="999"))
+    cfg = load_config()
+    assert cfg["NotifyUrl"] == "" and cfg["NotifyToken"] == ""
+    assert cfg["AlertStallHours"] == 1 and cfg["AlertRepeatHours"] == 168
+
+
+def test_ungueltige_notify_url_wird_abgewiesen(tmp_path, monkeypatch):
+    monkeypatch.setenv("PPU_STATE_DIR", str(tmp_path / "state"))
+    for url in ("ftp://host/topic", "https://", "https://host/topic\nX",
+                "https://host name/topic"):
+        result = apply_setup(_values(tmp_path, NotifyUrl=url))
+        assert not result["ok"], url
+        assert any("NotifyUrl" in e for e in result["errors"])
+    assert not config_path().exists()
+
+
+def test_token_mit_umbruch_abgewiesen_und_bestehendes_token_bleibt_erhalten(tmp_path, monkeypatch):
+    monkeypatch.setenv("PPU_STATE_DIR", str(tmp_path / "state"))
+    bad = apply_setup(_values(tmp_path, NotifyUrl="https://ntfy.sh/x", NotifyToken="ab\r\ncd"))
+    assert not bad["ok"]
+    assert any("NotifyToken" in e for e in bad["errors"])
+
+    ok = apply_setup(_values(tmp_path, NotifyUrl="https://ntfy.sh/x", NotifyToken="secret-1"))
+    assert ok["ok"], ok["errors"]
+    # Leeres Passwortfeld beim Aendern anderer Einstellungen behaelt das Token.
+    keep = apply_setup(_values(tmp_path, NotifyUrl="https://ntfy.sh/x", NotifyToken="", BatchGiB="4"))
+    assert keep["ok"], keep["errors"]
+    assert load_config()["NotifyToken"] == "secret-1"
+
+
 def test_setup_erhaelt_nicht_sichtbare_config_werte(tmp_path, monkeypatch):
     monkeypatch.setenv("PPU_STATE_DIR", str(tmp_path / "state"))
     initial = apply_setup(_values(tmp_path))

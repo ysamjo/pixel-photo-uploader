@@ -69,6 +69,11 @@ def _start_stall_watchdog(hang_seconds: float, *,
             )
             _dump_stacks()
             release()
+            try:
+                from .alerts import notify_hang
+                notify_hang(phase, age)
+            except Exception:
+                pass
             action()
             return
 
@@ -76,22 +81,40 @@ def _start_stall_watchdog(hang_seconds: float, *,
     return stop
 
 
-def run_cycle(force_deep: bool = False, reason: str = "watch") -> bool:
-    """One pass over everything. False when this pass failed or was skipped."""
+def _run_cycle_outcome(force_deep: bool = False, reason: str = "watch") -> str:
+    """One pass over everything. Returns 'ok', 'skipped' (lock busy), or 'error'."""
     global _folders_ok
     touch_heartbeat("cycle")
     try:
         sync_once(force_deep=force_deep, reason=reason, verify_folders=not _folders_ok)
         _folders_ok = True
-        return True
+        return "ok"
     except BlockingIOError as exc:
         write_log(f"{exc} This pass is skipped.")
+        return "skipped"
     except Exception as exc:  # keep the container alive, log and retry
         _folders_ok = False
         write_log(f"Cycle failed, retrying: {exc}", "ERROR")
+        return "error"
     finally:
         touch_heartbeat("idle", force_disk=True)
-    return False
+
+
+def run_cycle(force_deep: bool = False, reason: str = "watch") -> bool:
+    """One pass over everything. False when this pass failed or was skipped."""
+    return _run_cycle_outcome(force_deep=force_deep, reason=reason) == "ok"
+
+
+def _notify_alerts(consecutive_failures: int) -> None:
+    """Alarmauswertung darf den Watch-Loop nie unterbrechen."""
+    try:
+        from .alerts import evaluate_and_notify
+        from .config import load_config
+        evaluate_and_notify(load_config(), consecutive_failures=consecutive_failures)
+    except FileNotFoundError:  # not configured yet: nothing to watch
+        return
+    except Exception as exc:
+        write_log(f"Benachrichtigung konnte nicht geprueft werden: {exc}", "WARN")
 
 
 def _wait(seconds: float) -> float:
@@ -115,12 +138,18 @@ def watch(poll_seconds: int = 60, hang_seconds: float | None = None, *,
     stop = _start_stall_watchdog(limit, on_hang=on_hang)
     write_log(f"Watch started (poll every {interval}s, stall timeout {limit:.0f}s). Ctrl+C to stop.", "OK")
     cycles = 0
+    consecutive_failures = 0
     try:
         while max_cycles is None or cycles < max_cycles:
             kind = take_request()
             if kind == "deep":
                 write_log("Full archive pass requested from the web page.")
-            run_cycle(force_deep=(kind == "deep"))
+            outcome = _run_cycle_outcome(force_deep=(kind == "deep"))
+            if outcome == "ok":
+                consecutive_failures = 0
+            elif outcome == "error":
+                consecutive_failures += 1
+            _notify_alerts(consecutive_failures)
             cycles += 1
             if max_cycles is not None and cycles >= max_cycles:
                 break

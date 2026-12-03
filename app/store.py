@@ -397,6 +397,30 @@ MIN_UNVERIFIED_ATTEMPTS_FOR_TIME = 2
 UNVERIFIED_PROMOTE_HOURS = 72.0
 
 
+def prune_completed_unverified(path: Path | None = None,
+                               completed_file: Path | None = None) -> int:
+    """Remove rows from unverified.csv whose fingerprint is already completed.
+
+    Eine Datei, die im Ledger steht, darf nicht zugleich im Retry-Register
+    liegen: `select_and_stage_batch()` ueberspringt sie wegen des Ledgers,
+    `promote_unverified_to_completed()` raeumt sie wegen zu weniger Versuche nie
+    auf, und die Statusseite zeigt sie fuer immer als unbestaetigt.
+    """
+    p = path or unverified_path()
+    rows = load_unverified(p)
+    if not rows:
+        return 0
+    fps, _ = load_completion_sets(completed_file)
+    keep = [row for row in rows
+            if str(row.get("Fingerprint", "")).lower() not in fps]
+    removed = len(rows) - len(keep)
+    if removed:
+        save_unverified(keep, p)
+        write_log(f"{removed} entries already in completed.csv removed "
+                  f"from unverified.csv.", "WARN")
+    return removed
+
+
 def promote_unverified_to_completed(path: Path | None = None,
                                     completed_file: Path | None = None,
                                     now: datetime | None = None) -> int:
@@ -412,6 +436,10 @@ def promote_unverified_to_completed(path: Path | None = None,
     erneut angeboten wurde (Attempts >= 2), und die 72 h laufen ab diesem letzten
     Versuch. Sonst wanderte eine Datei, die nie wieder an die Reihe kam, allein
     durch Warten ins Ledger - eine Annahme ohne Wiedervorlage.
+
+    Was bereits im Ledger steht, wird nur entfernt und nie ein zweites Mal
+    gebucht: expire_staged() kann eine schon abgeschlossene Datei nachtraeglich
+    mit Attempts=1 ins Register schreiben.
     """
     reference = now or datetime.now(timezone.utc)
     p = path or unverified_path()
@@ -421,7 +449,11 @@ def promote_unverified_to_completed(path: Path | None = None,
     fps, hashes = load_completion_sets(completed_file)
     promoted: list[dict] = []
     keep: list[dict] = []
+    ghosts = 0
     for row in rows:
+        if str(row.get("Fingerprint", "")).lower() in fps:
+            ghosts += 1
+            continue
         try:
             attempts = int(str(row.get("Attempts", "0")) or 0)
         except ValueError:
@@ -434,6 +466,10 @@ def promote_unverified_to_completed(path: Path | None = None,
         else:
             keep.append(row)
     if not promoted:
+        if ghosts:
+            save_unverified(keep, p)
+            write_log(f"{ghosts} entries already in completed.csv removed "
+                      f"from unverified.csv.", "WARN")
         return 0
     count = 0
     for row in promoted:
@@ -441,8 +477,11 @@ def promote_unverified_to_completed(path: Path | None = None,
                   + " unverified attempts (Google Photos refuses free-up)")
         if add_completion(row, fps, hashes, reason, completed_file):
             count += 1
+    save_unverified(keep, p)
+    if ghosts:
+        write_log(f"{ghosts} entries already in completed.csv removed "
+                  f"from unverified.csv.", "WARN")
     if count:
-        save_unverified(keep, p)
         write_log(f"{count} files promoted from unverified to completed "
                   f"({len(promoted) - count} already in ledger).", "WARN")
     return count

@@ -7,10 +7,14 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from . import (APP_BATCH_FOLDER, MAX_BATCH_GIB, MAX_DEEP_RESCAN_DAYS, MAX_STABLE_SECONDS,
                MIN_BATCH_GIB, MIN_DEEP_RESCAN_DAYS)
-from . import (DEFAULT_BACKUP_TIMEOUT_HOURS, MAX_BACKUP_TIMEOUT_HOURS,
+from . import (DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOURS,
+               DEFAULT_BACKUP_TIMEOUT_HOURS, MAX_ALERT_REPEAT_HOURS,
+               MAX_ALERT_STALL_HOURS, MAX_BACKUP_TIMEOUT_HOURS,
+               MIN_ALERT_REPEAT_HOURS, MIN_ALERT_STALL_HOURS,
                MIN_BACKUP_TIMEOUT_HOURS)
 from . import config_path
 from .config import DEFAULTS, _validate_roots, ensure_state_dir, save_config_atomic
@@ -32,6 +36,26 @@ def _number(values: dict, name: str, default: float, errors: list[str]) -> float
     except ValueError:
         errors.append(f"{name} is not a number: {raw!r}")
         return float(default)
+
+
+def _notify_url(values: dict, errors: list[str]) -> str:
+    """Leer ist erlaubt; sonst nur http(s) mit Host und ohne Whitespace."""
+    raw = str(values.get("NotifyUrl", "")).strip()
+    if not raw:
+        return ""
+    if any(ch.isspace() for ch in raw):
+        errors.append("NotifyUrl must be a http:// or https:// URL without whitespace.")
+        return ""
+    try:
+        parts = urlsplit(raw)
+        parts.port  # invalid ports raise ValueError
+    except ValueError as exc:
+        errors.append(f"NotifyUrl is not a valid URL: {exc}")
+        return ""
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+        errors.append("NotifyUrl must be a http:// or https:// URL with a host.")
+        return ""
+    return raw
 
 
 def apply_setup(values: dict) -> dict:
@@ -56,6 +80,24 @@ def apply_setup(values: dict) -> dict:
     timeout_h = clamp(_number(values, "BackupTimeoutHours",
                               DEFAULT_BACKUP_TIMEOUT_HOURS, errors),
                       MIN_BACKUP_TIMEOUT_HOURS, MAX_BACKUP_TIMEOUT_HOURS)
+    stall_h = clamp(_number(values, "AlertStallHours",
+                            DEFAULT_ALERT_STALL_HOURS, errors),
+                    MIN_ALERT_STALL_HOURS, MAX_ALERT_STALL_HOURS)
+    repeat_h = clamp(_number(values, "AlertRepeatHours",
+                             DEFAULT_ALERT_REPEAT_HOURS, errors),
+                     MIN_ALERT_REPEAT_HOURS, MAX_ALERT_REPEAT_HOURS)
+    notify_url = _notify_url(values, errors)
+    raw_token = str(values.get("NotifyToken", ""))
+    notify_token = raw_token.strip()
+    if any(ch in raw_token for ch in ("\r", "\n")):
+        errors.append("NotifyToken must not contain line breaks.")
+        notify_token = ""
+    elif notify_token:
+        try:
+            notify_token.encode("latin-1")
+        except UnicodeEncodeError:
+            errors.append("NotifyToken must contain ASCII/Latin-1 characters only.")
+            notify_token = ""
 
     cfg = dict(DEFAULTS)
     existing = config_path()
@@ -67,6 +109,14 @@ def apply_setup(values: dict) -> dict:
             cfg.update(saved)
         except (OSError, ValueError) as exc:
             errors.append(f"Existing config could not be preserved: {exc}")
+    # Leeres Passwortfeld im Web-Formular erhaelt ein bestehendes Token, solange
+    # NotifyUrl aktiv bleibt; wird NotifyUrl geleert, verschwindet auch das Token.
+    if not notify_url:
+        effective_token = ""
+    elif notify_token:
+        effective_token = notify_token
+    else:
+        effective_token = str(cfg.get("NotifyToken", "") or "").strip()
     cfg.update({
         "TransportMode": "App", "ConnectionMode": "App",
         "ImportEnabled": has_clouds and has_inbox,
@@ -78,6 +128,8 @@ def apply_setup(values: dict) -> dict:
         "BatchGiB": batch, "StableMinutes": stable_s / 60,
         "RescanMinutes": int(rescan), "DeepRescanDays": int(deep_days),
         "BackupTimeoutHours": timeout_h,
+        "NotifyUrl": notify_url, "NotifyToken": effective_token,
+        "AlertStallHours": stall_h, "AlertRepeatHours": repeat_h,
     })
     if not errors:
         try:
