@@ -1,19 +1,28 @@
 package de.pixelphotouploader.companion;
 
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.graphics.Path;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.DisplayMetrics;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 
+import org.json.JSONObject;
+
 import java.io.File;
+import java.io.FileWriter;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 public class PhotosAccessibilityService extends AccessibilityService {
     private static final String PHOTOS_PACKAGE = "com.google.android.apps.photos";
@@ -73,10 +82,12 @@ public class PhotosAccessibilityService extends AccessibilityService {
     private long lastActionAt = 0L;
     private long lastInspectAt = 0L;
     private long lastKeepAliveAt = 0L;
+    private long lastWatchdogTickAt = 0L;
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
             keepMonitorAlive();
+            watchdogTick();
             inspect();
             handler.postDelayed(this, 5_000L);
         }
@@ -283,7 +294,11 @@ public class PhotosAccessibilityService extends AccessibilityService {
         boolean failedStalled = hasFailed && BackupProgress.stalled(
                 lastProgressAt, lastProbeAt, now, FAILED_ITEMS_STALL_MILLIS);
 
-        if (stalled || failedStalled) {
+        // Der On-Device-Waechter bekommt zuerst die Gelegenheit: 20 min Stillstand ->
+        // UI-Neustart, Freigabe erst 20 min spaeter. "Nicht sicherbar" bleibt vorrangig.
+        boolean holdForWatchdog = stalled && !failedStalled && watchdogRecentlyRestarted(prefs, now);
+
+        if ((stalled || failedStalled) && !holdForWatchdog) {
             AppState.log(this, stalled
                     ? "Sicherungsstillstand: Seit " + (BACKUP_STALL_MILLIS / 60_000L) + " Minuten kein Fortschritt (verbleibend: "
                             + prefs.getInt("photosRemaining", -1) + "). Suche „Speicherplatz freigeben“."
@@ -783,6 +798,139 @@ public class PhotosAccessibilityService extends AccessibilityService {
         StringBuilder out = new StringBuilder();
         for (String value : values) { if (out.length() > 0) out.append('\n'); out.append(value); }
         return out.toString();
+    }
+
+    // --- On-Device-Waechter -------------------------------------------------
+    // Ersetzt den frueheren ADB-Neustart. Ohne Root ist kein force-stop moeglich,
+    // deshalb Home -> Recents -> oberste Karte wegwischen -> Google Fotos neu oeffnen.
+    // Budget: genau ein Neustart pro Batch, danach nur noch melden.
+
+    private void watchdogTick() {
+        long now = System.currentTimeMillis();
+        // Alle 30 s reichen; der Automat kennt Messluecken und wertet sie nicht als Stillstand.
+        if (now - lastWatchdogTickAt < 30_000L) return;
+        lastWatchdogTickAt = now;
+
+        SharedPreferences prefs = AppState.prefs(this);
+        if (!prefs.getBoolean("enabled", false) || !prefs.getBoolean("safetyAccepted", false)) return;
+        if (!AppState.PHASE_WAIT_BACKUP.equals(AppState.phase(this))) return;
+        if (!prefs.getString("pendingReceiptPaths", "").trim().isEmpty()
+                || !prefs.getString("pendingReceiptRefused", "").trim().isEmpty()) return;
+        long batchStarted = prefs.getLong("batchStartedAt", 0L);
+        if (batchStarted <= 0L || now - batchStarted >= 72L * 60L * 60L * 1000L) return;
+        String batch = watchdogBatchKey(prefs.getString("batchPaths", ""));
+        if (batch.isEmpty()) return;
+
+        long observedAt = prefs.getLong("photosRemainingAt", 0L);
+        boolean measurable = observedAt > 0L && now - observedAt >= 0L && now - observedAt <= 120_000L;
+        int remaining = prefs.getInt("photosRemaining", -1);
+
+        OnDeviceWatchdog.Result result = OnDeviceWatchdog.advance(
+                loadWatchdogState(prefs), batch, remaining, measurable, now);
+        saveWatchdogState(prefs, result.state);
+        if (result.action == OnDeviceWatchdog.Action.RESTART) {
+            restartPhotos(result.message);
+        } else if (result.action == OnDeviceWatchdog.Action.ALERT) {
+            reportWatchdogAlert(result.message);
+        }
+    }
+
+    private boolean watchdogRecentlyRestarted(SharedPreferences prefs, long now) {
+        long restartAt = prefs.getLong("wd_restartAt", 0L);
+        return restartAt > 0L && now - restartAt < BACKUP_STALL_MILLIS;
+    }
+
+    private static String watchdogBatchKey(String batchPaths) {
+        TreeSet<String> ids = new TreeSet<>();
+        Matcher matcher = Pattern.compile("/Batches/([^/\\n]+)/", Pattern.CASE_INSENSITIVE)
+                .matcher(batchPaths == null ? "" : batchPaths);
+        while (matcher.find()) ids.add(matcher.group(1));
+        StringBuilder out = new StringBuilder();
+        for (String id : ids) {
+            if (out.length() > 0) out.append(',');
+            out.append(id);
+        }
+        return out.toString();
+    }
+
+    private static OnDeviceWatchdog.State loadWatchdogState(SharedPreferences prefs) {
+        OnDeviceWatchdog.State state = new OnDeviceWatchdog.State();
+        state.batch = prefs.getString("wd_batch", "");
+        state.stage = prefs.getString("wd_stage", "tracking");
+        state.lastProgressAt = prefs.getLong("wd_lastProgressAt", 0L);
+        state.restartAt = prefs.getLong("wd_restartAt", 0L);
+        state.cooldownUntil = prefs.getLong("wd_cooldownUntil", 0L);
+        state.lastSampleAt = prefs.getLong("wd_lastSampleAt", 0L);
+        state.remaining = prefs.getInt("wd_remaining", -1);
+        return state;
+    }
+
+    private static void saveWatchdogState(SharedPreferences prefs, OnDeviceWatchdog.State state) {
+        prefs.edit()
+                .putString("wd_batch", state.batch)
+                .putString("wd_stage", state.stage)
+                .putLong("wd_lastProgressAt", state.lastProgressAt)
+                .putLong("wd_restartAt", state.restartAt)
+                .putLong("wd_cooldownUntil", state.cooldownUntil)
+                .putLong("wd_lastSampleAt", state.lastSampleAt)
+                .putInt("wd_remaining", state.remaining)
+                .apply();
+    }
+
+    private void restartPhotos(String reason) {
+        AppState.log(this, "[WÄCHTER] " + reason);
+        writeWatchdogStatus("restarted", reason);
+        performGlobalAction(GLOBAL_ACTION_HOME);
+        handler.postDelayed(new Runnable() {
+            @Override public void run() {
+                performGlobalAction(GLOBAL_ACTION_RECENTS);
+                handler.postDelayed(new Runnable() {
+                    @Override public void run() {
+                        dismissTopCard();
+                        handler.postDelayed(new Runnable() {
+                            @Override public void run() { openGooglePhotos(); }
+                        }, 900L);
+                    }
+                }, 800L);
+            }
+        }, 600L);
+    }
+
+    private void dismissTopCard() {
+        DisplayMetrics metrics = getResources().getDisplayMetrics();
+        float x = metrics.widthPixels / 2f;
+        Path path = new Path();
+        path.moveTo(x, metrics.heightPixels * 0.82f);
+        path.lineTo(x, metrics.heightPixels * 0.02f);
+        GestureDescription.StrokeDescription stroke =
+                new GestureDescription.StrokeDescription(path, 0L, 300L);
+        dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null);
+    }
+
+    private void reportWatchdogAlert(String message) {
+        AppState.log(this, "[WÄCHTER] " + message);
+        writeWatchdogStatus("alert", message);
+    }
+
+    private void writeWatchdogStatus(String state, String message) {
+        try {
+            JSONObject status = new JSONObject();
+            status.put("state", state);
+            status.put("message", message);
+            status.put("observedAt", System.currentTimeMillis() / 1000.0);
+            File target = new File(getFilesDir(), "photos-watchdog-status.json");
+            File temp = new File(getFilesDir(), "photos-watchdog-status.tmp");
+            try (FileWriter writer = new FileWriter(temp, false)) {
+                writer.write(status.toString());
+            }
+            if (!temp.renameTo(target)) {
+                try (FileWriter writer = new FileWriter(target, false)) {
+                    writer.write(status.toString());
+                }
+                temp.delete();
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     @Override public void onInterrupt() {

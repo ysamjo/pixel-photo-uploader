@@ -1,4 +1,26 @@
-# Google-Fotos-Aussetzer: integrierter Docker-Wächter
+# Google-Fotos-Aussetzer: Wächter auf dem Pixel (ab Companion 1.2.17)
+
+Der Neustart läuft seit Companion 1.2.17 **auf dem Pixel selbst** und braucht kein
+WLAN-ADB mehr. Ohne Root ist kein `force-stop` möglich; der Wächter macht einen
+UI-Neustart:
+
+1. 20 Minuten ohne sinkenden Restzähler → Home, Recents, oberste Karte wegwischen,
+   Google Fotos neu öffnen. **Ein** Neustart pro Batch.
+2. 20 Minuten später ohne Fortschritt → der bisherige Freigabeversuch
+   („Speicherplatz freigeben“).
+3. 30 Minuten nach dem Neustart ohne Fortschritt → eine Stunde Wartezeit, danach
+   Warnung in Benachrichtigung und Protokoll (`[WÄCHTER] …`). Kein zweiter Neustart
+   desselben Batch.
+
+Fortschritt ist ausschließlich ein sinkender `photosRemaining`. Ein fehlender oder
+älterer Zähler (über 120 s) löst keinen Neustart aus. Der Zustand liegt in den
+SharedPreferences (`wd_*`) und überlebt einen App-Neustart; ein neuer Batch gibt das
+Budget frei.
+
+**Grenze:** Der Wächter lebt in der Bedienungshilfe. Ist sie aus oder die App im
+Fehlerzustand, greift er nicht. Genau dafür bleibt der ADB-Wächter unten als Fallback.
+
+## ADB-Wächter (Fallback)
 
 Ab Uploader 3.3.20 enthält dasselbe Docker-Image auch ADB und den Google-Fotos-Wächter.
 Compose startet ihn als eigenständigen Dienst `photos-watchdog`, damit ADB-Wartezeiten
@@ -47,11 +69,9 @@ beim ersten Verbinden ausdrücklich bestätigen. In Compose steht die zuletzt be
 DHCP-Adresse `192.168.178.53:5555`; bei IP-Wechsel den Wert aktualisieren.
 
 Android 10 braucht nach einem Geräteneustart eventuell erneut USB und `adb tcpip 5555`.
-Ohne ADB-Verbindung kann der Wächter diesen Zustand nicht reparieren. Er meldet dann
-„Upload-Pixel nicht messbar“ und greift nicht ein. Der Upload durch Google Fotos kann
-unabhängig davon weiterlaufen. Companion 1.2.8 ist für Restzähler und Pixel-Warnung
-gebaut, aber noch nicht auf dem derzeit unerreichbaren Pixel installiert; die
-Sendeverkehrsmessung und Web-Warnung funktionieren bereits mit 1.2.7.
+Ohne ADB-Verbindung kann der ADB-Wächter diesen Zustand nicht reparieren. Er meldet dann
+„Upload-Pixel nicht messbar“ und greift nicht ein. Der On-Device-Wächter ab Companion
+1.2.17 ist davon unabhängig und arbeitet ohne ADB.
 
 ## Status und Log
 
