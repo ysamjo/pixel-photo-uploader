@@ -888,7 +888,7 @@ public class PhotosAccessibilityService extends AccessibilityService {
                     @Override public void run() {
                         dismissTopCard();
                         handler.postDelayed(new Runnable() {
-                            @Override public void run() { openGooglePhotos(); }
+                            @Override public void run() { launchPhotos(); }
                         }, 900L);
                     }
                 }, 800L);
@@ -905,6 +905,18 @@ public class PhotosAccessibilityService extends AccessibilityService {
         GestureDescription.StrokeDescription stroke =
                 new GestureDescription.StrokeDescription(path, 0L, 300L);
         dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), null, null);
+    }
+
+    /** Startet Google Fotos ohne die 45-s-Sperre von {@link #bringPhotosForward}. */
+    private void launchPhotos() {
+        Intent launch = getPackageManager().getLaunchIntentForPackage(PHOTOS_PACKAGE);
+        if (launch == null) return;
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        try {
+            startActivity(launch);
+        } catch (Exception ignored) {
+            // Hintergrundstart untersagt (fehlendes „Bildschirm nicht ausschalten“).
+        }
     }
 
     private void reportWatchdogAlert(String message) {
