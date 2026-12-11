@@ -60,9 +60,11 @@ Batches zur völligen Speichererschöpfung (`ENOSPC`). Companion 1.2.9 leert den
 `ResilioArchiveCleaner.purge()`. Der Ordner selbst bleibt bestehen; gelöschte Batches werden
 ohne Benutzereingriff sofort vom Flash entfernt.
 
-## Fortschrittswächter ab 1.2.8
+## Fortschrittswächter ab 1.2.17 (auf dem Gerät)
 
-Die App stellt den verbleibenden Dateizähler für einen externen ADB-Wächter bereit und zeigt dessen Warnungen in der App und Benachrichtigung. Der Wächter kann nach 30 Minuten ohne Fortschritt ausschließlich Google Fotos einmal pro Batch neu starten. Danach folgen bei erneutem Stillstand eine Stunde Wartezeit und eine Warnung. Die App selbst erhält keine neuen Berechtigungen. Einrichtung: [PHOTOS-WATCHDOG-DE.md](../../PHOTOS-WATCHDOG-DE.md). Version 1.2.9 ist gebaut, getestet und auf dem Pixel installiert.
+Der Wächter läuft jetzt in der App selbst und braucht kein ADB. Nach 20 Minuten ohne sinkenden Restzähler macht er genau einen UI-Neustart von Google Fotos: Home, Recents, oberste Karte wegwischen, Google Fotos neu öffnen. Kein Force-Stop, kein Root, kein Geräteneustart. 20 Minuten später folgt der bisherige Freigabeversuch; 30 Minuten nach dem Neustart ohne Fortschritt eine Stunde Wartezeit und dann eine Warnung in Benachrichtigung und Protokoll (`[WÄCHTER] …`). Ein neuer Batch gibt das Neustartbudget frei.
+
+Fortschritt ist ausschließlich ein sinkender `photosRemaining`; ein fehlender oder über 120 s alter Zähler löst keinen Neustart aus. Der Zustand liegt in den SharedPreferences (`wd_*`) und überlebt einen App-Neustart. Der frühere ADB-Wächter auf ZimaOS bleibt als Fallback, wenn die Bedienungshilfe aus ist: [PHOTOS-WATCHDOG-DE.md](../../PHOTOS-WATCHDOG-DE.md).
 
 ## Automatische Erholung ab 1.2.7
 

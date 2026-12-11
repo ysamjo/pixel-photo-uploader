@@ -25,10 +25,29 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n de.pixelphotouploader.companion/.MainActivity
 ```
 
-## ADB-Wächter ab 1.2.8
+## On-Device-Wächter ab 1.2.17
 
-- `photosRemaining` / `photosRemainingAt` enthalten nur den erkannten Restzähler, keine Scan-/CPU-Aktivität. Der externe ADB-Wächter misst zusätzlich Google-Fotos-Sendebytes.
-- Der Wächter schreibt atomar `files/photos-watchdog-status.json`; frische Warnungen werden in Status und Vordergrundbenachrichtigung angezeigt. Die App selbst darf Google Fotos nicht force-stoppen.
+- Die App misst den Stillstand selbst (`OnDeviceWatchdog`, 30-s-Takt im 5-s-Poll der
+  Bedienungshilfe) und startet Google Fotos **einmal pro Batch** per UI neu:
+  Home → Recents → oberste Karte wegwischen → Google Fotos öffnen. Kein Force-Stop,
+  kein Root, kein Geräteneustart.
+- Zeitplan: 20 min ohne sinkenden Restzähler → Neustart; 20 min später der bisherige
+  Freigabeversuch; 30 min nach dem Neustart ohne Fortschritt → eine Stunde Wartezeit,
+  danach Warnung in Benachrichtigung und Protokoll (`[WÄCHTER] …`).
+- Fortschritt ist ausschließlich ein sinkender `photosRemaining`. Ein fehlender oder
+  veralteter Zähler (älter als 120 s) löst nie einen Neustart aus.
+- Der Zustand liegt in SharedPreferences (`wd_*`) und überlebt einen App-Neustart.
+  Ein neuer Batch setzt das Neustartbudget zurück.
+- Grenze: Der Wächter lebt in der Bedienungshilfe. Ist sie aus oder die App im
+  Fehlerzustand, kann er nichts tun. Dafür bleibt der ADB-Wächter auf ZimaOS der
+  einzige Weg.
+
+## ADB-Wächter (Fallback, seit 1.2.17 nicht mehr der Regelfall)
+
+- `photosRemaining` / `photosRemainingAt` enthalten nur den erkannten Restzähler, keine Scan-/CPU-Aktivität.
+- Der externe ADB-Wächter schreibt atomar `files/photos-watchdog-status.json`; frische
+  Warnungen zeigt die App in Status und Vordergrundbenachrichtigung. Der On-Device-Wächter
+  schreibt dieselbe Datei. Die App selbst darf Google Fotos nicht force-stoppen.
 - Kein Geräteneustart ohne ausdrückliche Freigabe; das Pixel braucht spezielle Kabel/Stromversorgung.
 
 ## Automatische Erholung
