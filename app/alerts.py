@@ -2,7 +2,10 @@
 
 Der Zustand liegt atomar unter alert_state_path(). Jeder Alarmtyp hat eine
 eigene Aktiv-/Sendehistorie, damit eine Entwarnung und Erinnerungen unabhaengig
-voneinander laufen. Versandt wird nur, wenn NotifyUrl gesetzt ist.
+voneinander laufen. Versandt wird nur, wenn NotifyUrl gesetzt ist. Neben den
+Stillstands-/Waechter-Alarmen erkennt der Check auch einen manuellen
+Reset-beduerftigen Companion-Fehler (``[FEHLER]`` im control-/companion-log.txt
+ohne automatischen Rueckweg).
 """
 from __future__ import annotations
 
@@ -20,11 +23,13 @@ from . import (DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOURS,
                alert_state_path, completed_path, state_root)
 from .util import clamp, write_log
 
-ALERT_KINDS = ("pixel_offline", "watchdog_alert", "upload_stall", "watcher_error")
+ALERT_KINDS = ("pixel_offline", "watchdog_alert", "upload_stall",
+               "companion_error", "watcher_error")
 LABELS = {
     "pixel_offline": "Pixel nicht erreichbar",
     "watchdog_alert": "Google-Fotos-Wächter meldet Alarm",
     "upload_stall": "Upload-Stillstand",
+    "companion_error": "App braucht manuellen Reset",
     "watcher_error": "Watcher-Fehler",
 }
 RETRY_AFTER_ERROR = timedelta(minutes=15)
@@ -139,6 +144,88 @@ def _companion_mtime(cfg: dict) -> datetime | None:
     return datetime.fromtimestamp(stamp, tz=timezone.utc)
 
 
+# Spiegel von RecoveryPolicy.retryable()==False: genau diese FEHLER heilt die App
+# nicht selbst, sie brauchen einen manuellen Reset. Die Marker muessen mit den
+# deutschen Meldungen in AppState.phase(...) und RecoveryPolicy.retryable()
+# uebereinstimmen (Android-Seite ist hier die maassgebliche Quelle).
+_AUTO_RECOVER_MARKERS = (
+    "überwachungsfehler:",
+    "google fotos meldet einen sicherungsfehler",
+    "google fotos zeigt seit 30 minuten",
+    "stagniert",
+    "freigabe-knopf",
+    "rückbeleg konnte nicht geschrieben",
+    "nicht als rückbeleg übergeben",
+)
+
+
+def _needs_manual_reset(detail: str) -> bool:
+    """True, wenn der Companion-Fehler keinen automatischen Rueckweg hat."""
+    text = (detail or "").lower()
+    if any(marker in text for marker in _AUTO_RECOVER_MARKERS):
+        return False
+    if "automatik bleibt angehalten" in text and "fehler zurücksetzen" in text:
+        return False
+    return True
+
+
+def _companion_lines(cfg: dict) -> list[tuple[str, str, str]]:
+    """Zeilen der control-/companion-log.txt als (Zeitstempel, Tag, Detail)."""
+    root = str(cfg.get("ControlRoot", "") or "").strip()
+    if not root:
+        return []
+    try:
+        text = (Path(root) / "companion-log.txt").read_text(
+            encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    lines: list[tuple[str, str, str]] = []
+    for raw in text.splitlines():
+        if len(raw) < 19:
+            continue
+        ts, body = raw[:19], raw[19:].strip()
+        tag = ""
+        detail = body
+        if body.startswith("[FEHLER] "):
+            tag, detail = "[FEHLER] ", body[len("[FEHLER] "):]
+        elif body.startswith("[PHASE] "):
+            tag, detail = "[PHASE] ", body[len("[PHASE] "):]
+        lines.append((ts, tag, detail))
+    return lines
+
+
+def _companion_error(cfg: dict, now: datetime) -> tuple[datetime, str] | None:
+    """Aktiver Companion-Fehler ohne automatischen Rueckweg -> (Beginn, Nachricht).
+
+    Die App schreibt beim Eintritt in Phase ERROR eine Zeile ``[FEHLER] <detail>``
+    und beim Verlassen (auch automatisch) eine ``[PHASE]``-Zeile. Liegt hinter dem
+    letzten ``[FEHLER]`` keine ``[PHASE]``-Zeile, steckt die App dort fest. Nur wenn
+    der Fehler laut RecoveryPolicy.retryable() keinen Rueckweg hat, braucht es den
+    manuellen Reset und damit einen Alarm.
+    """
+    lines = _companion_lines(cfg)
+    last_fehler = -1
+    for i, (_, tag, _) in enumerate(lines):
+        if tag == "[FEHLER] ":
+            last_fehler = i
+    if last_fehler < 0:
+        return None
+    for i in range(last_fehler + 1, len(lines)):
+        if lines[i][1] == "[PHASE] ":
+            return None  # Fehler wurde durch einen Phasenwechsel verlassen.
+    detail = lines[last_fehler][2]
+    if not _needs_manual_reset(detail):
+        return None
+    since = _parse(lines[last_fehler][0]) or now
+    if since > now:
+        # Geräte-Zeitstempel der App ist lokal, nicht UTC: nie in die Zukunft zeigen.
+        since = now
+    hours = (now - since).total_seconds() / 3600
+    message = (f"App braucht manuellen Reset: {detail} "
+               f"(seit {hours:.0f} h in Phase FEHLER ohne automatischen Rückweg).")
+    return since, message
+
+
 def _last_verified_receipt(cfg: dict) -> datetime | None:
     """Letzter echter Android-Beleg: Ledger-Zeile oder Rueckbelegdatei."""
     from .night_report import RECEIPT_REASON
@@ -246,8 +333,14 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
                     msg = (f"Google-Fotos-Wächter meldet sich nicht mehr und vom Pixel "
                            f"kam seit {hours:.0f} h kein Lebenszeichen. Container und Pixel prüfen.")
                 else:
-                    msg = (f"Pixel ist seit {hours:.0f} h nicht erreichbar (offline). "
-                           "Verbindung, Strom und Freigabe prüfen.")
+                    # wd_state "offline" heisst nur: ADB-Port 5555 ist zu, der Wächter
+                    # kann das Gerät nicht messen. Dass das Pixel wirklich weg ist, belegt
+                    # erst das fehlende Resilio-Lebenszeichen. Die alte Formulierung
+                    # „Verbindung, Strom und Freigabe prüfen" hat bei einem reinen
+                    # ADB-Ausfall in die falsche Richtung geführt.
+                    msg = (f"Wächter kann das Gerät nicht messen (ADB). Pixel wirklich weg: "
+                           f"seit {hours:.0f} h kein Resilio-Lebenszeichen. "
+                           "Kabel/Strom und WLAN-Debugging (ADB) am Pixel prüfen.")
                 found["pixel_offline"] = (since, msg)
     else:
         state["offline_since"] = None
@@ -297,6 +390,10 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
             now, f"Watcher meldet {failures} aufeinanderfolgende Fehler; "
                  "bitte die letzten Meldungen prüfen.",
         )
+
+    companion_err = _companion_error(cfg, now)
+    if companion_err is not None:
+        found["companion_error"] = companion_err
     return found
 
 

@@ -72,6 +72,23 @@ def _watchdog(env, state, hours_old=0):
     }), encoding="utf-8")
 
 
+def _companion_log(env, lines, mtime=None):
+    log = env.control / "companion-log.txt"
+    log.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    if mtime is not None:
+        os.utime(log, (mtime, mtime))
+
+
+def _fehler_line(env, detail, offset_minutes=0):
+    stamp = env.now + timedelta(minutes=offset_minutes)
+    return f"{stamp:%Y-%m-%d %H:%M:%S}  [FEHLER] {detail}"
+
+
+def _phase_line(env, detail, offset_minutes=0):
+    stamp = env.now + timedelta(minutes=offset_minutes)
+    return f"{stamp:%Y-%m-%d %H:%M:%S}  [PHASE] {detail}"
+
+
 def test_upload_stall_bei_langer_warteschlange(env):
     _staged(env, 10)
     records = []
@@ -120,7 +137,9 @@ def test_pixel_offline_mit_altem_companion_log_schlaegt_sofort_an(env):
     records = []
     result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
     assert "pixel_offline" in result["sent"]
-    assert "nicht erreichbar" in _text(records[0])
+    # Nur ADB-Port zu: der Text nennt den Wächter-Messausfall, nicht "Strom/Freigabe".
+    assert "nicht messen (ADB)" in _text(records[0])
+    assert "Resilio" in _text(records[0])
 
 
 def test_pixel_offline_bei_frischem_log_wartet_die_frist_ab(env):
@@ -135,6 +154,61 @@ def test_pixel_offline_bei_frischem_log_wartet_die_frist_ab(env):
                                 urlopen=_urlopen(records))
     assert later["sent"] == ["pixel_offline"]
     assert "Wächter" in _text(records[0])
+
+
+def test_companion_fehler_ohne_rueckweg_alarmiert_sofort(env):
+    """[FEHLER] ohne automatischen Rueckweg (z. B. Fotos nicht installiert) meldet sich."""
+    _companion_log(env, [
+        _phase_line(env, "5 stabile Dateien an Google Fotos übergeben."),
+        _fehler_line(env, "Google Fotos ist nicht installiert."),
+    ])
+    records = []
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
+    assert result["sent"] == ["companion_error"]
+    assert "Reset" in _text(records[0])
+    assert "nicht installiert" in _text(records[0])
+    assert result["active_count"] == 1
+
+
+def test_voruebergehender_companion_fehler_loest_keinen_reset_alarm_aus(env):
+    """Transiente Fehler (Überwachungsfehler) heilt die App selbst -> kein Reset-Alarm."""
+    _companion_log(env, [
+        _fehler_line(env, "Überwachungsfehler: Zugriff auf geteiltes Verzeichnis fehlgeschlagen"),
+    ])
+    records = []
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
+    assert result["sent"] == []
+    assert "companion_error" not in result["sent"]
+
+
+def test_companion_fehler_nach_phasenwechsel_ist_behoben(env):
+    """Folgt auf den [FEHLER] eine [PHASE]-Zeile, ist der Fehler verlassen -> kein Alarm."""
+    _companion_log(env, [
+        _fehler_line(env, "Google Fotos wurde innerhalb von 72 Stunden nicht fertig. Es wurde nichts freigegeben."),
+        _phase_line(env, "Sicherung wird erneut geprüft."),
+    ])
+    records = []
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
+    assert result["sent"] == []
+    assert "companion_error" not in result["sent"]
+
+
+def test_companion_fehler_entwarnung_nach_manueller_loesung(env):
+    """Alarm bleibt aktiv, bis die App den Fehler per Phasenwechsel verlaesst."""
+    _companion_log(env, [_fehler_line(env, "Google Fotos ist nicht installiert.")])
+    records = []
+    opener = _urlopen(records)
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=opener)
+    assert result["sent"] == ["companion_error"]
+    # Nutzer resettet die App; naechste Zeile ist ein Phasenwechsel.
+    _companion_log(env, [
+        _fehler_line(env, "Google Fotos ist nicht installiert."),
+        _phase_line(env, "Überwachung läuft wieder."),
+    ])
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=opener)
+    assert result["cleared"] == ["companion_error"]
+    assert "Entwarnung" in _text(records[1])
+    assert result["active_count"] == 0
 
 
 def test_watchdog_alert_und_watcher_error_sind_sofort(env):

@@ -87,17 +87,17 @@ tests/                     pytest-Suite (kein Netzwerk nötig)
 Entweder direkt auf dem ZimaOS-NAS bauen:
 ```bash
 cd /DATA/AppData/pixel-photo-uploader
-docker build -t pixel-photo-uploader:3.3.32 .
+docker build -t pixel-photo-uploader:3.3.33 .
 ```
 
 Oder vom Entwicklungsrechner übertragen:
 ```bash
 # Auf dem Mac/PC:
-docker save pixel-photo-uploader:3.3.32 | gzip > pixel-photo-uploader-3.3.32.tar.gz
-scp pixel-photo-uploader-3.3.32.tar.gz user@<ZIMAOS-IP>:/DATA/AppData/pixel-photo-uploader/
+docker save pixel-photo-uploader:3.3.33 | gzip > pixel-photo-uploader-3.3.33.tar.gz
+scp pixel-photo-uploader-3.3.33.tar.gz user@<ZIMAOS-IP>:/DATA/AppData/pixel-photo-uploader/
 
 # Auf ZimaOS via SSH:
-docker load < /DATA/AppData/pixel-photo-uploader/pixel-photo-uploader-3.3.32.tar.gz
+docker load < /DATA/AppData/pixel-photo-uploader/pixel-photo-uploader-3.3.33.tar.gz
 ```
 
 ### 2. Im ZimaOS App-Manager installieren
@@ -130,7 +130,8 @@ In der Web-UI unter **Einrichtung** kann eine `Benachrichtigungs-URL` (`NotifyUr
 
 Gemeldet werden (inkl. sichtbarem Warnbanner in der Web-UI und einmaliger Entwarnung bei Behebung):
 - **Upload-Stillstand**: offene/gestagete Arbeit wartet mindestens `AlertStallHours` (Standard: 6 h) ohne echten Pixel-Rückbeleg (reine „Assumed completed“-Einträge zählen nicht; bei leerer Queue kein Fehlalarm).
-- **Pixel nicht erreichbar**: Google-Fotos-Wächter meldet `offline`/`stale` und `companion-log.txt` ist ebenfalls älter als `AlertStallHours`.
+- **Pixel nicht erreichbar**: Google-Fotos-Wächter meldet `offline`/`stale` und `companion-log.txt` ist ebenfalls älter als `AlertStallHours`. Der Text unterscheidet einen reinen ADB-Messausfall („Wächter kann das Gerät nicht messen“) von einem wirklich weggebliebenen Pixel (kein Resilio-Lebenszeichen) — kein irreführender Hinweis auf „Strom/Freigabe“.
+- **App braucht manuellen Reset**: die Companion-App hängt in Phase `FEHLER` ohne automatischen Rückweg (Spiegel von `RecoveryPolicy.retryable()`), z. B. „Google Fotos ist nicht installiert“ oder der 72-h-Timeout. Transiente Fehler, die sich nach 5/15/30 Minuten selbst zurücksetzen, lösen keinen Reset-Alarm aus.
 - **Wächter-Alarm**: Google Fotos hängt oder Pixel ist gesperrt.
 - **Watcher-Fehler / Hänger**: 3 aufeinanderfolgende Zyklusfehler oder Selbst-Neustart nach Hänger.
 
