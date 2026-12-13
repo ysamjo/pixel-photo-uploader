@@ -1,24 +1,29 @@
-# Google-Fotos-Aussetzer: Wächter auf dem Pixel (ab Companion 1.2.17)
+# Google-Fotos-Aussetzer: Wächter auf dem Pixel (ab Companion 1.2.17, Budget 3 ab 1.2.18)
 
 Der Neustart läuft seit Companion 1.2.17 **auf dem Pixel selbst** und braucht kein
 WLAN-ADB mehr. Ohne Root ist kein `force-stop` möglich; der Wächter macht einen
 UI-Neustart:
 
 1. 20 Minuten ohne sinkenden Restzähler → Home, Recents, oberste Karte wegwischen,
-   Google Fotos neu öffnen. **Ein** Neustart pro Batch.
+   Google Fotos neu öffnen. Seit 1.2.18 bis zu **drei** Neustarts pro Batch.
 2. 20 Minuten später ohne Fortschritt → der bisherige Freigabeversuch
    („Speicherplatz freigeben“).
-3. 30 Minuten nach dem Neustart ohne Fortschritt → eine Stunde Wartezeit, danach
-   Warnung in Benachrichtigung und Protokoll (`[WÄCHTER] …`). Kein zweiter Neustart
-   desselben Batch.
+3. 30 Minuten nach einem Neustart ohne Fortschritt → nächster Neustart (2/3, dann 3/3);
+   erst nach dem dritten Neustart und weiteren 30 Minuten → eine Stunde Wartezeit,
+   danach Warnung in Benachrichtigung und Protokoll (`[WÄCHTER] …`). Fortschritt
+   erstattet verbrauchte Neustarts nicht zurück.
 
 Fortschritt ist ausschließlich ein sinkender `photosRemaining`. Ein fehlender oder
 älterer Zähler (über 120 s) löst keinen Neustart aus. Der Zustand liegt in den
-SharedPreferences (`wd_*`) und überlebt einen App-Neustart; ein neuer Batch gibt das
-Budget frei.
+SharedPreferences (`wd_*`, inkl. `wd_restarts`) und überlebt einen App-Neustart; ein
+neuer Batch gibt das Budget frei.
 
 **Grenze:** Der Wächter lebt in der Bedienungshilfe. Ist sie aus oder die App im
 Fehlerzustand, greift er nicht. Genau dafür bleibt der ADB-Wächter unten als Fallback.
+Seit 1.2.18 schreibt zusätzlich ein WorkManager-Herzschlag alle 15 Minuten eine
+`[LEBENSZEICHEN]`-Zeile ins geteilte Log und weckt eine tote Überwachung; Fehler der
+Bedienungshilfe selbst (Poll-Ausnahmen, `onInterrupt`, `onDestroy`) landen getaggt als
+`[BEDIENUNGSHILFE]` im selben Log und lösen server-seitig einen eigenen Alarm aus.
 
 ## ADB-Wächter (Fallback)
 

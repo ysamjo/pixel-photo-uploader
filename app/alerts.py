@@ -5,7 +5,8 @@ eigene Aktiv-/Sendehistorie, damit eine Entwarnung und Erinnerungen unabhaengig
 voneinander laufen. Versandt wird nur, wenn NotifyUrl gesetzt ist. Neben den
 Stillstands-/Waechter-Alarmen erkennt der Check auch einen manuellen
 Reset-beduerftigen Companion-Fehler (``[FEHLER]`` im control-/companion-log.txt
-ohne automatischen Rueckweg).
+ohne automatischen Rueckweg) und einen Ausfall der Bedienungshilfe
+(``[BEDIENUNGSHILFE]``-Zeilen ohne erneute Verbindung, seit Companion 1.2.18).
 """
 from __future__ import annotations
 
@@ -24,12 +25,13 @@ from . import (DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOURS,
 from .util import clamp, write_log
 
 ALERT_KINDS = ("pixel_offline", "watchdog_alert", "upload_stall",
-               "companion_error", "watcher_error")
+               "companion_error", "accessibility_error", "watcher_error")
 LABELS = {
     "pixel_offline": "Pixel nicht erreichbar",
     "watchdog_alert": "Google-Fotos-Wächter meldet Alarm",
     "upload_stall": "Upload-Stillstand",
     "companion_error": "App braucht manuellen Reset",
+    "accessibility_error": "Bedienungshilfe ausgefallen",
     "watcher_error": "Watcher-Fehler",
 }
 RETRY_AFTER_ERROR = timedelta(minutes=15)
@@ -190,6 +192,8 @@ def _companion_lines(cfg: dict) -> list[tuple[str, str, str]]:
             tag, detail = "[FEHLER] ", body[len("[FEHLER] "):]
         elif body.startswith("[PHASE] "):
             tag, detail = "[PHASE] ", body[len("[PHASE] "):]
+        elif body.startswith("[BEDIENUNGSHILFE] "):
+            tag, detail = "[BEDIENUNGSHILFE] ", body[len("[BEDIENUNGSHILFE] "):]
         lines.append((ts, tag, detail))
     return lines
 
@@ -223,6 +227,56 @@ def _companion_error(cfg: dict, now: datetime) -> tuple[datetime, str] | None:
     hours = (now - since).total_seconds() / 3600
     message = (f"App braucht manuellen Reset: {detail} "
                f"(seit {hours:.0f} h in Phase FEHLER ohne automatischen Rückweg).")
+    return since, message
+
+
+# Praefixe der [BEDIENUNGSHILFE]-Zeilen aus PhotosAccessibilityService
+# (Companion 1.2.18): Probleme sind Unterbrechung, Ende des Dienstes und
+# Ausnahmen im Poll/Ereignispfad; Erholung ist die (erneute) Verbindung bzw.
+# ein wieder fehlerfrei laufender Poll.
+_ACCESSIBILITY_PROBLEM_PREFIXES = (
+    "Bedienungshilfe wurde unterbrochen",
+    "Bedienungshilfe beendet",
+    "Fehler in ",
+)
+_ACCESSIBILITY_RECOVERY_PREFIXES = (
+    "Bedienungshilfe verbunden",
+    "Bedienungshilfe arbeitet wieder",
+)
+
+
+def _accessibility_error(cfg: dict, now: datetime) -> tuple[datetime, str] | None:
+    """Ausgefallene Bedienungshilfe -> (Beginn, Nachricht).
+
+    Die App schreibt seit 1.2.18 jeden Bedienungshilfen-Fehler als
+    ``[BEDIENUNGSHILFE] ...`` in die gespiegelte control-/companion-log.txt
+    (onInterrupt/onDestroy und Ausnahmen im 5-s-Poll, der frueher sang- und
+    klanglos starb). Liegt hinter dem letzten Problem keine Erholungszeile
+    (``verbunden``/``arbeitet wieder``), ist der Dienst weg — z. B. in den
+    Android-Einstellungen deaktiviert. Der WorkManager-Herzschlag schreibt
+    derweil weiter, sodass ``pixel_offline`` dann nicht mehr greift und
+    dieser Alarm die Ursache benennt.
+    """
+    lines = _companion_lines(cfg)
+    last_problem = -1
+    last_recovery = -1
+    for i, (_, tag, detail) in enumerate(lines):
+        if tag != "[BEDIENUNGSHILFE] ":
+            continue
+        if detail.startswith(_ACCESSIBILITY_PROBLEM_PREFIXES):
+            last_problem = i
+        elif detail.startswith(_ACCESSIBILITY_RECOVERY_PREFIXES):
+            last_recovery = i
+    if last_problem < 0 or last_problem < last_recovery:
+        return None
+    since = _parse(lines[last_problem][0]) or now
+    if since > now:
+        # Geräte-Zeitstempel der App ist lokal, nicht UTC: nie in die Zukunft zeigen.
+        since = now
+    hours = (now - since).total_seconds() / 3600
+    message = (f"Bedienungshilfe ausgefallen: {lines[last_problem][2]} "
+               f"(seit {hours:.0f} h ohne erneute Verbindung). "
+               "Am Pixel die Bedienungshilfe für Pixel Photo Companion prüfen.")
     return since, message
 
 
@@ -394,6 +448,10 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
     companion_err = _companion_error(cfg, now)
     if companion_err is not None:
         found["companion_error"] = companion_err
+
+    accessibility_err = _accessibility_error(cfg, now)
+    if accessibility_err is not None:
+        found["accessibility_error"] = accessibility_err
     return found
 
 

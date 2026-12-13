@@ -83,15 +83,51 @@ public class PhotosAccessibilityService extends AccessibilityService {
     private long lastInspectAt = 0L;
     private long lastKeepAliveAt = 0L;
     private long lastWatchdogTickAt = 0L;
+    // Letzter gemeldeter Bedienungshilfen-Fehler (Drossel gegen 5-s-Spam) und
+    // ob seitdem ein sauberer Poll gelaufen ist.
+    private String lastAccessibilityProblem = "";
+    private long lastAccessibilityProblemAt = 0L;
+    private boolean accessibilityProblemPending = false;
 
     private final Runnable poll = new Runnable() {
         @Override public void run() {
-            keepMonitorAlive();
-            watchdogTick();
-            inspect();
-            handler.postDelayed(this, 5_000L);
+            // Frueher starb der Poll bei der ersten Ausnahme sang- und klanglos:
+            // keine Fehlerzeile, keine Wiederholung, Queue still. Jetzt wird jeder
+            // Fehler als [BEDIENUNGSHILFE] in control/companion-log.txt gespiegelt
+            // und der Poll in jedem Fall neu eingeplant.
+            try {
+                keepMonitorAlive();
+                watchdogTick();
+                inspect();
+                noteAccessibilityPollOk();
+            } catch (Throwable error) {
+                noteAccessibilityProblem("Poll", error);
+            } finally {
+                handler.postDelayed(this, 5_000L);
+            }
         }
     };
+
+    private void noteAccessibilityProblem(String where, Throwable error) {
+        accessibilityProblemPending = true;
+        String message = "[BEDIENUNGSHILFE] Fehler in " + where + " ("
+                + error.getClass().getSimpleName() + ": " + error.getMessage() + ").";
+        long now = System.currentTimeMillis();
+        // Derselbe Fehler alle 5 s wuerde das gespiegelte Protokoll (256 KiB)
+        // in wenigen Stunden fuellen: gleiche Meldung hoechstens alle 5 min.
+        if (message.equals(lastAccessibilityProblem)
+                && now - lastAccessibilityProblemAt < 5 * 60_000L) return;
+        lastAccessibilityProblem = message;
+        lastAccessibilityProblemAt = now;
+        AppState.log(this, message);
+    }
+
+    private void noteAccessibilityPollOk() {
+        if (!accessibilityProblemPending) return;
+        accessibilityProblemPending = false;
+        lastAccessibilityProblem = "";
+        AppState.log(this, "[BEDIENUNGSHILFE] Bedienungshilfe arbeitet wieder.");
+    }
 
     // Ein APK-Update beendet die App per Force-Stop, und der START_STICKY-Neustart der
     // Überwachung überlebt das nicht: der Service-Record bleibt ohne Prozess hängen, der
@@ -111,7 +147,12 @@ public class PhotosAccessibilityService extends AccessibilityService {
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
-        AppState.log(this, "Bedienungshilfe verbunden.");
+        accessibilityProblemPending = false;
+        lastAccessibilityProblem = "";
+        AppState.log(this, "[BEDIENUNGSHILFE] Bedienungshilfe verbunden.");
+        // Nach einem App-Update (Force-Stop) ist dies der erste Lebenspfad:
+        // Herzschlag-Arbeit wieder einreihen und Ueberwachung wecken.
+        HeartbeatScheduler.enqueue(this);
         handler.removeCallbacks(poll);
         handler.post(poll);
     }
@@ -124,7 +165,11 @@ public class PhotosAccessibilityService extends AccessibilityService {
         // kompletten Baumdurchlauf. Dialogphasen bleiben ereignisgetrieben (Timing zählt).
         if (AppState.PHASE_WAIT_BACKUP.equals(AppState.phase(this))
                 && System.currentTimeMillis() - lastInspectAt < 10_000L) return;
-        inspect();
+        try {
+            inspect();
+        } catch (Throwable error) {
+            noteAccessibilityProblem("Ereignis", error);
+        }
     }
 
     private void inspect() {
@@ -803,7 +848,7 @@ public class PhotosAccessibilityService extends AccessibilityService {
     // --- On-Device-Waechter -------------------------------------------------
     // Ersetzt den frueheren ADB-Neustart. Ohne Root ist kein force-stop moeglich,
     // deshalb Home -> Recents -> oberste Karte wegwischen -> Google Fotos neu oeffnen.
-    // Budget: genau ein Neustart pro Batch, danach nur noch melden.
+    // Budget: bis zu drei Neustarts pro Batch (Companion 1.2.18), danach melden.
 
     private void watchdogTick() {
         long now = System.currentTimeMillis();
@@ -862,6 +907,7 @@ public class PhotosAccessibilityService extends AccessibilityService {
         state.cooldownUntil = prefs.getLong("wd_cooldownUntil", 0L);
         state.lastSampleAt = prefs.getLong("wd_lastSampleAt", 0L);
         state.remaining = prefs.getInt("wd_remaining", -1);
+        state.restarts = prefs.getInt("wd_restarts", 0);
         return state;
     }
 
@@ -874,6 +920,7 @@ public class PhotosAccessibilityService extends AccessibilityService {
                 .putLong("wd_cooldownUntil", state.cooldownUntil)
                 .putLong("wd_lastSampleAt", state.lastSampleAt)
                 .putInt("wd_remaining", state.remaining)
+                .putInt("wd_restarts", state.restarts)
                 .apply();
     }
 
@@ -946,10 +993,16 @@ public class PhotosAccessibilityService extends AccessibilityService {
     }
 
     @Override public void onInterrupt() {
-        AppState.log(this, "Bedienungshilfe wurde unterbrochen.");
+        // Getaggter Fehler im gespiegelten Protokoll: Der Server alarmiert,
+        // wenn danach kein "verbunden"/"arbeitet wieder" mehr kommt.
+        accessibilityProblemPending = true;
+        AppState.log(this, "[BEDIENUNGSHILFE] Bedienungshilfe wurde unterbrochen (onInterrupt).");
     }
 
     @Override public void onDestroy() {
+        try {
+            AppState.log(this, "[BEDIENUNGSHILFE] Bedienungshilfe beendet (onDestroy).");
+        } catch (Throwable ignored) { }
         handler.removeCallbacksAndMessages(null);
         super.onDestroy();
     }

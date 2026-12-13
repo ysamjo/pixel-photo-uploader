@@ -1,6 +1,12 @@
-# Pixel Photo Companion 1.2.16
+# Pixel Photo Companion 1.2.18
 
 Android-Begleit-App für ein Google Pixel der ersten Generation, das als dediziertes Uploadgerät für Google Fotos verwendet wird. Die App benötigt kein Root.
+
+## Änderungen in 1.2.18
+
+- **Neustartbudget 3 pro Batch:** Der On-Device-Wächter startet Google Fotos bei Stillstand jetzt bis zu dreimal pro Batch neu (20 min bis zum ersten Neustart, danach je 30 min Schonfrist ab dem späteren von Neustart bzw. letztem Fortschritt), statt genau einmal. Fortschritt nach einem Neustart erstattet das Budget nicht zurück. Danach eine Stunde Wartezeit und Warnung wie bisher; ein neuer Batch setzt das Budget zurück, Alt-Zustände aus 1.2.17 zählen als ein verbrauchter Neustart.
+- **Bedienungshilfen-Fehler im geteilten Log:** Ausnahmen im 5-s-Poll (früher starb der Poll sang- und klanglos, die Queue stand still), im Ereignispfad, in `onInterrupt` und in `onDestroy` werden als `[BEDIENUNGSHILFE] …` nach `control/companion-log.txt` gespiegelt; der Poll wird nach einer Ausnahme immer neu eingeplant und meldet sich nach dem nächsten fehlerfreien Lauf mit „arbeitet wieder“. Der Server alarmiert, wenn hinter einem solchen Fehler keine Erholung mehr kommt.
+- **WorkManager-Lebenszeichen alle 15 min:** Eine periodische WorkManager-Arbeit schreibt eine `[LEBENSZEICHEN]`-Zeile ins geteilte Log (auch bei gleichem Wortlaut) und startet die Überwachung neu, wenn sie nicht läuft — ein zweiter Weckweg neben der Bedienungshilfe, falls der Vordergrunddienst tot ist. Bewusst pausierte Überwachung bleibt stumm. Eingereiht wird bei Dienststart, Bedienungshilfen-Verbindung und Boot; nach einem Force-Stop (APK-Update) greifen wie bisher Bedienungshilfe und App-Öffnen.
 
 ## Stagnations-Circuit-Breaker ab 1.2.16
 
@@ -62,7 +68,7 @@ ohne Benutzereingriff sofort vom Flash entfernt.
 
 ## Fortschrittswächter ab 1.2.17 (auf dem Gerät)
 
-Der Wächter läuft jetzt in der App selbst und braucht kein ADB. Nach 20 Minuten ohne sinkenden Restzähler macht er genau einen UI-Neustart von Google Fotos: Home, Recents, oberste Karte wegwischen, Google Fotos neu öffnen. Kein Force-Stop, kein Root, kein Geräteneustart. 20 Minuten später folgt der bisherige Freigabeversuch; 30 Minuten nach dem Neustart ohne Fortschritt eine Stunde Wartezeit und dann eine Warnung in Benachrichtigung und Protokoll (`[WÄCHTER] …`). Ein neuer Batch gibt das Neustartbudget frei.
+Der Wächter läuft jetzt in der App selbst und braucht kein ADB. Nach 20 Minuten ohne sinkenden Restzähler macht er einen UI-Neustart von Google Fotos: Home, Recents, oberste Karte wegwischen, Google Fotos neu öffnen. Seit 1.2.18 bis zu dreimal pro Batch: nach je 30 Minuten ohne Fortschritt (ab dem späteren von Neustart bzw. letztem Fortschritt) folgt der nächste Neustart; 20 Minuten nach einem Neustart folgt jeweils der bisherige Freigabeversuch. Erst nach dem dritten Neustart folgen eine Stunde Wartezeit und dann eine Warnung in Benachrichtigung und Protokoll (`[WÄCHTER] …`). Kein Force-Stop, kein Root, kein Geräteneustart. Ein neuer Batch gibt das Neustartbudget frei. Zusätzlich schreibt seit 1.2.18 ein WorkManager-Herzschlag alle 15 Minuten eine `[LEBENSZEICHEN]`-Zeile ins geteilte Log und weckt eine tote Überwachung wieder auf.
 
 Fortschritt ist ausschließlich ein sinkender `photosRemaining`; ein fehlender oder über 120 s alter Zähler löst keinen Neustart aus. Der Zustand liegt in den SharedPreferences (`wd_*`) und überlebt einen App-Neustart. Der frühere ADB-Wächter auf ZimaOS bleibt als Fallback, wenn die Bedienungshilfe aus ist: [PHOTOS-WATCHDOG-DE.md](../../PHOTOS-WATCHDOG-DE.md).
 
@@ -91,7 +97,7 @@ Google Fotos stellt keine offizielle Schnittstelle für den Uploadstatus oder �
 5. In Android Studio **Run** wählen oder über **Build → Build APK(s)** eine APK erzeugen.
 6. Die App auf dem Pixel öffnen.
 
-Das Projekt verwendet ausschließlich Android-System-APIs und keine externen App-Bibliotheken.
+Das Projekt verwendet Android-System-APIs und — seit 1.2.18 für das WorkManager-Lebenszeichen — `androidx.work:work-runtime` (einzige externe Bibliothek).
 
 Ohne Android Studio genügt `./gradlew assembleDebug` im Projektordner; die APK liegt danach unter
 `app/build/outputs/apk/debug/app-debug.apk` und kann wie jeder andere Ordnerinhalt über Resilio auf das Pixel.

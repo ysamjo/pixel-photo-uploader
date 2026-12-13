@@ -25,22 +25,42 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n de.pixelphotouploader.companion/.MainActivity
 ```
 
-## On-Device-Wächter ab 1.2.17
+## On-Device-Wächter ab 1.2.17 (Budget 3 ab 1.2.18)
 
 - Die App misst den Stillstand selbst (`OnDeviceWatchdog`, 30-s-Takt im 5-s-Poll der
-  Bedienungshilfe) und startet Google Fotos **einmal pro Batch** per UI neu:
+  Bedienungshilfe) und startet Google Fotos **bis zu dreimal pro Batch** per UI neu:
   Home → Recents → oberste Karte wegwischen → Google Fotos öffnen. Kein Force-Stop,
   kein Root, kein Geräteneustart.
-- Zeitplan: 20 min ohne sinkenden Restzähler → Neustart; 20 min später der bisherige
-  Freigabeversuch; 30 min nach dem Neustart ohne Fortschritt → eine Stunde Wartezeit,
-  danach Warnung in Benachrichtigung und Protokoll (`[WÄCHTER] …`).
+- Zeitplan: 20 min ohne sinkenden Restzähler → Neustart 1/3; 20 min später der bisherige
+  Freigabeversuch; 30 min nach dem Neustart (ab dem späteren von Neustart bzw. letztem
+  Fortschritt) ohne Fortschritt → Neustart 2/3, nach weiteren 30 min → 3/3; danach eine
+  Stunde Wartezeit, dann Warnung in Benachrichtigung und Protokoll (`[WÄCHTER] …`).
+  Fortschritt erstattet verbrauchte Neustarts nicht zurück.
 - Fortschritt ist ausschließlich ein sinkender `photosRemaining`. Ein fehlender oder
   veralteter Zähler (älter als 120 s) löst nie einen Neustart aus.
-- Der Zustand liegt in SharedPreferences (`wd_*`) und überlebt einen App-Neustart.
-  Ein neuer Batch setzt das Neustartbudget zurück.
+- Der Zustand liegt in SharedPreferences (`wd_*`, inkl. `wd_restarts`) und überlebt einen
+  App-Neustart. Ein neuer Batch setzt das Neustartbudget zurück. Alt-Zustände aus 1.2.17
+  (Stage `restarted` ohne `wd_restarts`) zählen als einer verbrauchter Neustart.
 - Grenze: Der Wächter lebt in der Bedienungshilfe. Ist sie aus oder die App im
   Fehlerzustand, kann er nichts tun. Dafür bleibt der ADB-Wächter auf ZimaOS der
-  einzige Weg.
+  einzige Weg — plus das WorkManager-Lebenszeichen unten.
+
+## Lebenszeichen & Bedienungshilfen-Fehler ab 1.2.18
+
+- `HeartbeatWorker` (WorkManager, periodisch alle 15 min — Mindestintervall) schreibt
+  eine `[LEBENSZEICHEN]`-Zeile in `control/companion-log.txt` (`AppState.logHeartbeat`,
+  umgeht die Log-Deduplizierung) und startet `BackupMonitorService` neu, wenn er nicht
+  läuft (`HeartbeatPolicy` entscheidet: pausiert = stumm, sonst warnen/starten).
+  Eingereiht wird beim Dienststart, bei `onServiceConnected` und beim Boot.
+  Nach einem Force-Stop (APK-Update) streicht Android auch diese Arbeit; dann greifen
+  Bedienungshilfe-Verbindung und `MainActivity.onCreate` wie bisher.
+- Jeder Bedienungshilfen-Fehler landet getaggt als `[BEDIENUNGSHILFE] …` im selben Log:
+  Ausnahmen im 5-s-Poll und im Ereignispfad (`Fehler in Poll/Ereignis (…)`), `onInterrupt`
+  (`wurde unterbrochen`) und `onDestroy` (`beendet`). Der Poll wird nach Ausnahmen in
+  jedem Fall neu eingeplant und loggt nach dem nächsten fehlerfreien Lauf
+  `arbeitet wieder`; die (erneute) Verbindung loggt `verbunden`. Gleiche Fehlermeldung
+  höchstens alle 5 min (Drossel gegen 5-s-Spam). Der Server alarmiert
+  (`accessibility_error`), wenn hinter dem letzten Problem keine Erholung steht.
 
 ## ADB-Wächter (Fallback, seit 1.2.17 nicht mehr der Regelfall)
 
