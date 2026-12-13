@@ -1,20 +1,24 @@
 package de.pixelphotouploader.companion;
 
 /**
- * On-Device-Waechter: erkennt Sicherungsstillstand und gibt hoechstens einen
- * Google-Fotos-Neustart pro Batch frei. Portiert den Automaten aus
- * {@code app/photos_watchdog.py:advance()}.
+ * On-Device-Waechter: erkennt Sicherungsstillstand und gibt bis zu drei
+ * Google-Fotos-Neustarts pro Batch frei (seit Companion 1.2.18; vorher einer).
+ * Portiert den Automaten aus {@code app/photos_watchdog.py:advance()}.
  *
  * <p>Reine Java-Logik ohne Android-Abhaengigkeiten, damit sie sich ohne Geraet
  * testen laesst. Fortschritt ist ausschliesslich ein sinkender Restzaehler;
- * wiederholte Statustexte und fehlende Zaehler zaehlen nicht.
+ * wiederholte Statustexte und fehlende Zaehler zaehlen nicht. Fortschritt nach
+ * einem Neustart erstattet das Budget nicht zurueck — sonst liefe ein
+ * ewiger Neustart-Zyklus bei flackerndem Restzaehler.
  */
 final class OnDeviceWatchdog {
     /** Ab hier gilt die Sicherung als haengend (entspricht BACKUP_STALL_MILLIS). */
     static final long STALL_MILLIS = 20 * 60_000L;
-    /** Nach dem Neustart so lange auf echten Fortschritt warten, bevor der Alarm kommt. */
+    /** Nach dem Neustart so lange auf echten Fortschritt warten, bevor erneut gestartet wird. */
     static final long RESTART_GRACE_MILLIS = 30 * 60_000L;
-    /** Wartezeit nach dem zweiten Stillstand; danach nur noch melden. */
+    /** Maximale Google-Fotos-Neustarts pro Batch, bevor nur noch gemeldet wird. */
+    static final int MAX_RESTARTS_PER_BATCH = 3;
+    /** Wartezeit nach Verbrauch des Neustartbudgets; danach nur noch melden. */
     static final long COOLDOWN_MILLIS = 60 * 60_000L;
     /** Laengere Luecke (Schlaf, Offline, Uhrsprung) beweist keinen Stillstand. */
     static final long MAX_SAMPLE_GAP_MILLIS = 150_000L;
@@ -29,6 +33,8 @@ final class OnDeviceWatchdog {
         long cooldownUntil = 0L;
         long lastSampleAt = 0L;
         int remaining = -1;
+        /** Verbrauchte Neustarts dieses Batches (persistiert als wd_restarts). */
+        int restarts = 0;
     }
 
     static final class Result {
@@ -92,25 +98,46 @@ final class OnDeviceWatchdog {
             case "tracking":
                 if (now - s.lastProgressAt >= STALL_MILLIS) {
                     s.stage = "restarted";
+                    s.restarts++;
                     s.restartAt = now;
                     s.lastProgressAt = now;
                     return new Result(s, Action.RESTART,
-                            "20 Minuten ohne Fortschritt: Google Fotos wird neu gestartet.");
+                            "20 Minuten ohne Fortschritt: Google Fotos wird neu gestartet (Neustart "
+                                    + s.restarts + "/" + MAX_RESTARTS_PER_BATCH + ").");
                 }
                 break;
-            case "restarted":
-                if (now - s.restartAt >= RESTART_GRACE_MILLIS) {
+            case "restarted": {
+                // Schonfrist ab dem spaeteren der beiden Zeitpunkte: ein spaeter
+                // Fortschritt nach einem Neustart darf nicht sofort den naechsten
+                // Neustart ausloesen, nur weil die Neustart-Uhr schon laeuft.
+                long reference = Math.max(s.restartAt, s.lastProgressAt);
+                if (now - reference >= RESTART_GRACE_MILLIS) {
+                    // Alt-Zustand aus Version 1.2.17 (ein Neustart ohne Zaehler):
+                    // als einen verbrauchten Neustart werten, nicht neu zaehlen.
+                    int used = Math.max(1, s.restarts);
+                    if (used < MAX_RESTARTS_PER_BATCH) {
+                        s.restarts = used + 1;
+                        s.restartAt = now;
+                        s.lastProgressAt = now;
+                        return new Result(s, Action.RESTART,
+                                "Erneuter Stillstand: Google Fotos wird erneut gestartet (Neustart "
+                                        + s.restarts + "/" + MAX_RESTARTS_PER_BATCH + ").");
+                    }
+                    s.restarts = used;
                     s.stage = "cooldown";
                     s.cooldownUntil = now + COOLDOWN_MILLIS;
                     return new Result(s, Action.NONE,
-                            "Erneuter Stillstand: eine Stunde Wartezeit, kein weiterer Neustart.");
+                            "Neustartbudget (" + MAX_RESTARTS_PER_BATCH + "/" + MAX_RESTARTS_PER_BATCH
+                                    + ") verbraucht: eine Stunde Wartezeit, kein weiterer Neustart.");
                 }
                 break;
+            }
             case "cooldown":
                 if (now >= s.cooldownUntil) {
                     s.stage = "alert";
                     return new Result(s, Action.ALERT,
-                            "Google Fotos bleibt ohne Fortschritt. Bitte pruefen; kein weiterer automatischer Neustart.");
+                            "Google Fotos bleibt auch nach " + MAX_RESTARTS_PER_BATCH
+                                    + " Neustarts ohne Fortschritt. Bitte pruefen; kein weiterer automatischer Neustart.");
                 }
                 break;
             case "alert":

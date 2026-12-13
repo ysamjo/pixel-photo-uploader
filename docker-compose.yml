@@ -11,7 +11,7 @@ name: pixel-photo-uploader
 
 services:
   server:
-    image: pixel-photo-uploader:3.3.33
+    image: pixel-photo-uploader:3.3.34
     restart: unless-stopped
     command: ["uvicorn", "app.server:app", "--host", "0.0.0.0", "--port", "8000"]
     healthcheck:
@@ -48,7 +48,7 @@ services:
       # - /media/Data_1/Pictures:/data/archive/Altbestand:ro
 
   watcher:
-    image: pixel-photo-uploader:3.3.33
+    image: pixel-photo-uploader:3.3.34
     restart: unless-stopped
     command: ["python", "-m", "app.cli", "watch", "--poll-seconds", "60"]
     healthcheck:
@@ -73,7 +73,7 @@ services:
       # - /media/Data_1/Pictures:/data/archive/Altbestand:ro
 
   photos-watchdog:
-    image: pixel-photo-uploader:3.3.33
+    image: pixel-photo-uploader:3.3.34
     restart: unless-stopped
     command: ["python", "-m", "app.photos_watchdog", "--device", "192.168.178.53:5555", "--allow-restart"]
     healthcheck:
@@ -110,11 +110,11 @@ x-casaos:
   architectures:
     - amd64
     - arm64
-  version: "3.3.33"
-  update_at: "2026-12-13"
+  version: "3.3.34"
+  update_at: "2026-12-14"
   release_notes:
-    en_US: Companion errors without automatic recovery now trigger a manual-reset alert, and a pure ADB port failure is reported as such instead of a misleading power/sharing message.
-    de_DE: "Companion-Fehler ohne automatischen Rückweg lösen jetzt einen Manuell-Reset-Alarm aus; ein reiner ADB-Port-Ausfall wird als solcher gemeldet statt einer irreführenden Strom-/Freigabe-Meldung."
+    en_US: "Companion 1.2.18: on-device watchdog allows up to three Google Photos restarts per batch, accessibility-service errors land tagged in the shared log with a dedicated alert, and a WorkManager heartbeat every 15 minutes keeps the Pixel sign of life fresh."
+    de_DE: "Companion 1.2.18: On-Device-Wächter erlaubt bis zu drei Google-Fotos-Neustarts pro Batch, Bedienungshilfen-Fehler landen getaggt im geteilten Log mit eigenem Alarm, und ein WorkManager-Herzschlag alle 15 Minuten hält das Pixel-Lebenszeichen frisch."
   website: https://github.com/ysamjo/pixel-photo-uploader
   repo: https://github.com/ysamjo/pixel-photo-uploader
   support: https://github.com/ysamjo/pixel-photo-uploader/issues

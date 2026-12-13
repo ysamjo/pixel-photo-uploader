@@ -89,6 +89,11 @@ def _phase_line(env, detail, offset_minutes=0):
     return f"{stamp:%Y-%m-%d %H:%M:%S}  [PHASE] {detail}"
 
 
+def _bedienung_line(env, detail, offset_minutes=0):
+    stamp = env.now + timedelta(minutes=offset_minutes)
+    return f"{stamp:%Y-%m-%d %H:%M:%S}  [BEDIENUNGSHILFE] {detail}"
+
+
 def test_upload_stall_bei_langer_warteschlange(env):
     _staged(env, 10)
     records = []
@@ -209,6 +214,58 @@ def test_companion_fehler_entwarnung_nach_manueller_loesung(env):
     assert result["cleared"] == ["companion_error"]
     assert "Entwarnung" in _text(records[1])
     assert result["active_count"] == 0
+
+
+def test_bedienungshilfe_beendet_alarmiert_sofort(env):
+    """[BEDIENUNGSHILFE] beendet ohne folgende Verbindung meldet sich (1.2.18)."""
+    _companion_log(env, [
+        _bedienung_line(env, "Bedienungshilfe verbunden."),
+        _bedienung_line(env, "Bedienungshilfe beendet (onDestroy)."),
+    ])
+    records = []
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
+    assert result["sent"] == ["accessibility_error"]
+    assert "Bedienungshilfe" in _text(records[0])
+    assert "beendet" in _text(records[0])
+    assert result["active_count"] == 1
+
+
+def test_bedienungshilfe_poll_fehler_alarmiert(env):
+    """Ausnahme im 5-s-Poll steht als [BEDIENUNGSHILFE] Fehler im Log und alarmiert."""
+    _companion_log(env, [
+        _bedienung_line(env, "Bedienungshilfe verbunden."),
+        _bedienung_line(env, "Fehler in Poll (IllegalStateException: Fenster zu)."),
+    ])
+    records = []
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
+    assert result["sent"] == ["accessibility_error"]
+    assert "Fehler in Poll" in _text(records[0])
+
+
+def test_bedienungshilfe_nach_erholung_kein_alarm(env):
+    """Folgt auf das Problem ein 'arbeitet wieder'/'verbunden', ist es behoben."""
+    _companion_log(env, [
+        _bedienung_line(env, "Bedienungshilfe wurde unterbrochen (onInterrupt)."),
+        _bedienung_line(env, "Bedienungshilfe arbeitet wieder."),
+    ])
+    records = []
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
+    assert result["sent"] == []
+    assert "accessibility_error" not in result["sent"]
+
+    # Erneute Verbindung nach onDestroy loest den Alarm per Entwarnung auf.
+    _companion_log(env, [
+        _bedienung_line(env, "Bedienungshilfe beendet (onDestroy)."),
+    ])
+    opener = _urlopen(records)
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=opener)
+    assert result["sent"] == ["accessibility_error"]
+    _companion_log(env, [
+        _bedienung_line(env, "Bedienungshilfe beendet (onDestroy)."),
+        _bedienung_line(env, "Bedienungshilfe verbunden."),
+    ])
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=opener)
+    assert result["cleared"] == ["accessibility_error"]
 
 
 def test_watchdog_alert_und_watcher_error_sind_sofort(env):

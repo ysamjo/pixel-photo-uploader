@@ -42,6 +42,9 @@ public class BackupMonitorService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        // WorkManager-Lebenszeichen (15 min) bei jedem Dienststart einreihen:
+        // laeuft der Dienst, schreibt es nur; ist er tot, weckt es ihn wieder.
+        HeartbeatScheduler.enqueue(this);
         scanner = new MediaFolderScanner(this);
         createChannel();
         workerThread = new HandlerThread("PixelPhotoMonitor");
@@ -143,7 +146,7 @@ public class BackupMonitorService extends Service {
             update("Bereit – warte auf neue Fotos");
             return;
         }
-        if (!accessibilityEnabled()) {
+        if (!accessibilityEnabled(this)) {
             update("Bedienungshilfe fehlt – App öffnen");
             return;
         }
@@ -207,7 +210,7 @@ public class BackupMonitorService extends Service {
             update("Automatische Wiederholung in " + ((retryAt - now + 59_999L) / 60_000L) + " Minuten");
             return false;
         }
-        if (!accessibilityEnabled()) { update("Bedienungshilfe fehlt – App öffnen"); return false; }
+        if (!accessibilityEnabled(this)) { update("Bedienungshilfe fehlt – App öffnen"); return false; }
         KeyguardManager km = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
         if (km != null && km.isKeyguardLocked()) { update("Pixel gesperrt – bitte einmal entsperren"); return false; }
         boolean hasBatch = !prefs.getString("batchPaths", "").trim().isEmpty();
@@ -366,10 +369,10 @@ public class BackupMonitorService extends Service {
         startActivity(launch);
     }
 
-    private boolean accessibilityEnabled() {
-        String enabled = Settings.Secure.getString(getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+    static boolean accessibilityEnabled(Context context) {
+        String enabled = Settings.Secure.getString(context.getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
         if (enabled == null) return false;
-        ComponentName component = new ComponentName(this, PhotosAccessibilityService.class);
+        ComponentName component = new ComponentName(context, PhotosAccessibilityService.class);
         return enabled.toLowerCase(Locale.ROOT).contains(component.flattenToString().toLowerCase(Locale.ROOT));
     }
 

@@ -9,6 +9,7 @@ public class BootReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction()) &&
                 AppState.prefs(context).getBoolean("enabled", false) &&
                 AppState.prefs(context).getBoolean("safetyAccepted", false)) {
+            HeartbeatScheduler.enqueue(context);
             BackupMonitorService.start(context);
         }
     }

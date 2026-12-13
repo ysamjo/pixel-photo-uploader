@@ -339,7 +339,8 @@ def render_page(info: dict, log_lines=(), message: str = "",
     pixel = ("\n".join(compact_companion(companion_lines))
              if info.get("configured") and companion_lines else "")
     important = ("\n".join(compact_companion(
-                     [l for l in companion_lines if "[FEHLER]" in l or "[PHASE]" in l]))
+                     [l for l in companion_lines
+                      if "[FEHLER]" in l or "[PHASE]" in l or "[BEDIENUNGSHILFE]" in l]))
                  if info.get("configured") and companion_lines else "")
     pixel_section = (f"<h2>Pixel meldet</h2><section><pre>{_esc(pixel)}</pre></section>"
                      if pixel else "")
@@ -397,13 +398,23 @@ def read_log(lines: int = 200, path: Path | None = None) -> list[str]:
 
 
 def companion_lines(control_root, limit: int = 15) -> list[str]:
-    """Tail of what the Pixel app wrote into the return-receipt share."""
+    """Tail of what the Pixel app wrote into the return-receipt share.
+
+    Routine-Herzschlaege des WorkManager (alle 15 min, Companion 1.2.18)
+    fallen aus der Anzeige heraus: Sie wuerden sonst die letzten 15 Zeilen
+    mit sich selbst fuellen. Ihre Schreibzeit bleibt im Log selbst das
+    Lebenszeichen fuer die Alarm-Auswertung; nur die Anzeige filtert sie.
+    Abweichungen (Neustart, fehlende Bedienungshilfe) bleiben sichtbar.
+    """
     if not str(control_root or "").strip():
         return []
     p = Path(str(control_root)) / COMPANION_LOG_NAME
     if not p.is_file():
         return []
-    return p.read_text(encoding="utf-8", errors="replace").splitlines()[-max(1, limit):]
+    lines = [line for line in p.read_text(encoding="utf-8", errors="replace").splitlines()
+             if "[LEBENSZEICHEN] WorkManager: Überwachung läuft." not in line
+             or "aber Bedienungshilfe fehlt" in line]
+    return lines[-max(1, limit):]
 
 
 _COMPANION_TIME = re.compile(r"^\d{4}-\d{2}-\d{2} (\d{2}:\d{2}:\d{2})  (.*)$")

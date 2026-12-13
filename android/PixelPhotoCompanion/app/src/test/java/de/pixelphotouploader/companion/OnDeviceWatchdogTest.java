@@ -30,45 +30,91 @@ public class OnDeviceWatchdogTest {
     }
 
     @Test
-    public void stillstandLoestGenauEinenNeustartAus() {
+    public void stillstandLoestGenauDreiNeustartsAus() {
         OnDeviceWatchdog.State s = new OnDeviceWatchdog.State();
         s = tick(s, "b1", 50, true, 0L).state;
-        int restarts = 0;
-        long firstRestartAt = -1L;
-        for (long now = TICK; now <= 90 * MIN; now += TICK) {
+        java.util.List<Long> restartTimes = new java.util.ArrayList<>();
+        for (long now = TICK; now <= 200 * MIN; now += TICK) {
             OnDeviceWatchdog.Result r = tick(s, "b1", 50, true, now);
             s = r.state;
-            if (r.action == OnDeviceWatchdog.Action.RESTART) {
-                restarts++;
-                firstRestartAt = now;
-            }
+            if (r.action == OnDeviceWatchdog.Action.RESTART) restartTimes.add(now);
         }
-        assertEquals(1, restarts);
-        assertTrue(firstRestartAt >= 20 * MIN && firstRestartAt < 20 * MIN + TICK);
+        // Budget 3/Batch (1.2.18): 20 min bis zum ersten, dann je 30 min Schonfrist.
+        assertEquals(java.util.Arrays.asList(20 * MIN, 50 * MIN, 80 * MIN), restartTimes);
+        assertEquals(OnDeviceWatchdog.MAX_RESTARTS_PER_BATCH, s.restarts);
     }
 
     @Test
-    public void zweiterStillstandErstCooldownDannAlarm() {
+    public void budgetVerbrauchtErstCooldownDannAlarm() {
         OnDeviceWatchdog.State s = new OnDeviceWatchdog.State();
         s = tick(s, "b1", 50, true, 0L).state;
         OnDeviceWatchdog.Result r = null;
+        int restarts = 0;
         for (long now = TICK; now <= 20 * MIN; now += TICK) {
             r = tick(s, "b1", 50, true, now);
             s = r.state;
+            if (r.action == OnDeviceWatchdog.Action.RESTART) restarts++;
         }
         assertEquals(OnDeviceWatchdog.Action.RESTART, r.action);
-        long restartAt = 20 * MIN;
+        assertEquals(1, restarts);
 
         boolean cooldownSeen = false;
         boolean alertSeen = false;
-        for (long now = restartAt + TICK; now <= restartAt + 2 * 60 * MIN; now += TICK) {
+        long cooldownAt = -1L;
+        long alertAt = -1L;
+        for (long now = 20 * MIN + TICK; now <= 190 * MIN; now += TICK) {
             r = tick(s, "b1", 50, true, now);
             s = r.state;
+            if (r.action == OnDeviceWatchdog.Action.RESTART) restarts++;
+            if ("cooldown".equals(s.stage) && cooldownAt < 0L) cooldownAt = now;
+            if (r.action == OnDeviceWatchdog.Action.ALERT && alertAt < 0L) alertAt = now;
             if ("cooldown".equals(s.stage)) cooldownSeen = true;
             if (r.action == OnDeviceWatchdog.Action.ALERT) alertSeen = true;
         }
-        assertTrue("Cooldown nach 30 min", cooldownSeen);
+        assertEquals("kein vierter Neustart", OnDeviceWatchdog.MAX_RESTARTS_PER_BATCH, restarts);
+        assertTrue("Cooldown nach dem dritten Neustart + 30 min", cooldownSeen);
+        assertTrue("Cooldown ab 110 min", cooldownAt >= 110 * MIN && cooldownAt < 110 * MIN + TICK);
         assertTrue("Alarm nach der Stunde", alertSeen);
+        assertTrue("Alarm ab 170 min", alertAt >= 170 * MIN && alertAt < 170 * MIN + TICK);
+    }
+
+    @Test
+    public void fortschrittNachNeustartErstattetBudgetNichtUndVerschiebtSchonfrist() {
+        OnDeviceWatchdog.State s = new OnDeviceWatchdog.State();
+        s = tick(s, "b1", 50, true, 0L).state;
+        java.util.List<Long> restartTimes = new java.util.ArrayList<>();
+        for (long now = TICK; now <= 70 * MIN; now += TICK) {
+            // Bei 25 min sinkt der Zaehler einmal (50 -> 49), danach Stillstand.
+            int remaining = now < 25 * MIN ? 50 : 49;
+            OnDeviceWatchdog.Result r = tick(s, "b1", remaining, true, now);
+            s = r.state;
+            if (r.action == OnDeviceWatchdog.Action.RESTART) restartTimes.add(now);
+        }
+        // Neustart 1 bei 20 min bleibt verbraucht; Schonfrist laeuft ab dem
+        // Fortschritt bei 25 min, also Neustart 2 bei 55 min (nicht bei 50 min).
+        assertEquals(java.util.Arrays.asList(20 * MIN, 55 * MIN), restartTimes);
+        assertEquals(2, s.restarts);
+    }
+
+    @Test
+    public void altzustandOhneNeustartZaehlerZaehltEinenVerbrauchtenNeustart() {
+        // Zustand aus 1.2.17: Stage "restarted" mit gesetzter Neustart-Uhr,
+        // aber noch kein wd_restarts-Schluessel (Standard 0).
+        OnDeviceWatchdog.State s = new OnDeviceWatchdog.State();
+        s.batch = "b1";
+        s.stage = "restarted";
+        s.restartAt = 0L;
+        s.lastProgressAt = 0L;
+        s.lastSampleAt = 0L;
+        s.remaining = 50;
+        OnDeviceWatchdog.Result r = null;
+        for (long now = TICK; now <= 31 * MIN; now += TICK) {
+            r = tick(s, "b1", 50, true, now);
+            s = r.state;
+            if (r.action == OnDeviceWatchdog.Action.RESTART) break;
+        }
+        assertEquals(OnDeviceWatchdog.Action.RESTART, r.action);
+        assertEquals("Alt-Neustart plus dieser = 2 verbraucht", 2, s.restarts);
     }
 
     @Test
@@ -81,6 +127,7 @@ public class OnDeviceWatchdogTest {
         s = tick(s, "b2", 40, true, 21 * MIN).state;
         assertEquals("tracking", s.stage);
         assertEquals(0L, s.restartAt);
+        assertEquals("Neustartbudget mit dem Batch zurueckgesetzt", 0, s.restarts);
 
         int restarts = 0;
         for (long now = 22 * MIN; now <= 42 * MIN; now += TICK) {

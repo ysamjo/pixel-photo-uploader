@@ -142,11 +142,32 @@ def test_pixel_protok_zeigt_phasen_und_fehler_gefiltert(tmp_path):
     (control / "companion-log.txt").write_text(
         "2026-10-23 08:01:02  [PHASE] Überwachung gestartet.\n"
         "2026-10-23 08:01:32  Kein Bestätigungsknopf.\n"
-        "2026-10-23 08:02:02  [FEHLER] Fotos hängt.\n", encoding="utf-8")
+        "2026-10-23 08:02:02  [FEHLER] Fotos hängt.\n"
+        "2026-10-23 08:03:02  [BEDIENUNGSHILFE] Bedienungshilfe beendet (onDestroy).\n",
+        encoding="utf-8")
     html = render_page(_info(), companion_lines=companion_lines(str(control)))
     assert "Phasen und Fehler" in html
     assert "[FEHLER] Fotos hängt." in html
+    assert "[BEDIENUNGSHILFE] Bedienungshilfe beendet (onDestroy)." in html
     assert html.count("Kein Bestätigungsknopf.") == 1
+
+
+def test_routine_herzschlaege_fallen_aus_der_anzeige(tmp_path):
+    # WorkManager-Lebenszeichen alle 15 min wuerden sonst die Anzeige fuellen;
+    # Abweichungen (fehlende Bedienungshilfe) bleiben sichtbar.
+    control = tmp_path / "control"
+    control.mkdir()
+    (control / "companion-log.txt").write_text(
+        "2026-10-23 08:00:02  [LEBENSZEICHEN] WorkManager: Überwachung läuft.\n"
+        "2026-10-23 08:15:02  [LEBENSZEICHEN] WorkManager: Überwachung läuft.\n"
+        "2026-10-23 08:16:02  [PHASE] Überwachung gestartet.\n"
+        "2026-10-23 08:30:02  [LEBENSZEICHEN] WorkManager: Überwachung läuft, aber Bedienungshilfe fehlt – App öffnen.\n",
+        encoding="utf-8")
+    lines = companion_lines(str(control), limit=15)
+    assert lines == [
+        "2026-10-23 08:16:02  [PHASE] Überwachung gestartet.",
+        "2026-10-23 08:30:02  [LEBENSZEICHEN] WorkManager: Überwachung läuft, aber Bedienungshilfe fehlt – App öffnen.",
+    ]
 
 
 def test_seite_ohne_pixel_protok_nennt_keine_leere_grouppe():

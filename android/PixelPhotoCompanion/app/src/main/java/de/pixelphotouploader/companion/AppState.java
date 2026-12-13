@@ -147,6 +147,21 @@ final class AppState {
         String flat = message.replace('\n', ' ');
         if (flat.equals(lastMessage)) return;
         lastMessage = flat;
+        writeLine(context, flat);
+    }
+
+    // Lebenszeichen des WorkManager-Herzschlags: gleicher Wortlaut in jeder
+    // Viertelstunde. Die Deduplizierung oben wuerde ihn unterdruecken, sobald
+    // zwischendurch nichts anderes protokolliert wird — dann aendert sich die
+    // Schreibzeit von control/companion-log.txt nie, und genau sie ist das
+    // Resilio-Lebenszeichen, auf das der Server schaut. Daher zwangsweise schreiben.
+    static void logHeartbeat(Context context, String message) {
+        String flat = message.replace('\n', ' ');
+        lastMessage = flat;
+        writeLine(context, flat);
+    }
+
+    private static void writeLine(Context context, String flat) {
         File logFile = new File(context.getFilesDir(), "companion.log");
         String time = new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.GERMANY).format(new Date());
         String line = time + "  " + flat + "\n";

@@ -52,7 +52,7 @@ Alle Zahlen stehen in deutscher Schreibweise (Punkt als Tausender-, Komma als De
 
 ## Unbeaufsichtigter Betrieb auf dem Pixel
 
-Ab Companion 1.2.17 läuft der [Google-Fotos-Wächter](PHOTOS-WATCHDOG-DE.md) **auf dem Pixel selbst** und braucht kein WLAN-ADB: Nach 20 Minuten ohne sinkenden Restzähler macht er einen UI-Neustart von Google Fotos (Home → Recents → Karte wegwischen → neu öffnen), genau einmal pro Batch; 20 Minuten später folgt der Freigabeversuch, nach weiteren 30 Minuten ohne Fortschritt eine Stunde Wartezeit und dann eine Warnung in Benachrichtigung und Protokoll. Kein Force-Stop, kein Root, kein Geräteneustart. Der frühere ADB-Wächter auf ZimaOS bleibt als Fallback für den Fall, dass die Bedienungshilfe aus ist. Companion leert weiterhin automatisch den Resilio-Papierkorb (`.sync/Archive`), um ein Vollaufen des 24-GiB-Telefonspeichers zu verhindern.
+Ab Companion 1.2.17 läuft der [Google-Fotos-Wächter](PHOTOS-WATCHDOG-DE.md) **auf dem Pixel selbst** und braucht kein WLAN-ADB: Nach 20 Minuten ohne sinkenden Restzähler macht er einen UI-Neustart von Google Fotos (Home → Recents → Karte wegwischen → neu öffnen); seit Companion 1.2.18 bis zu **dreimal pro Batch** (danach je 30 Minuten Schonfrist, dann eine Stunde Wartezeit und eine Warnung in Benachrichtigung und Protokoll). 20 Minuten nach einem Neustart folgt der Freigabeversuch. Kein Force-Stop, kein Root, kein Geräteneustart. Der frühere ADB-Wächter auf ZimaOS bleibt als Fallback für den Fall, dass die Bedienungshilfe aus ist. Companion leert weiterhin automatisch den Resilio-Papierkorb (`.sync/Archive`), um ein Vollaufen des 24-GiB-Telefonspeichers zu verhindern. Seit 1.2.18 schreibt außerdem ein WorkManager-Herzschlag alle 15 Minuten eine `[LEBENSZEICHEN]`-Zeile ins geteilte Log und weckt eine tote Überwachung wieder auf; Bedienungshilfen-Fehler landen getaggt als `[BEDIENUNGSHILFE]` im selben Log.
 
 Companion erholt sich automatisch von vorübergehenden Fehlern (Wiederholung nach 5/15/30 Minuten), ohne den laufenden Batch neu zu scannen oder dessen 72-Stunden-Frist zu verlängern. Deaktivierte Sicherung, voller Kontospeicher, fehlendes Google Fotos und das 72-Stunden-Limit erfordern einen Eingriff. Das Pixel bleibt entsperrt am Ladegerät; Companion, Google Fotos und Resilio sollten von der Akkuoptimierung ausgenommen sein. Details und Android-Prüfbefehle stehen in [android/PixelPhotoCompanion/README-DE.md](android/PixelPhotoCompanion/README-DE.md).
 
@@ -87,17 +87,17 @@ tests/                     pytest-Suite (kein Netzwerk nötig)
 Entweder direkt auf dem ZimaOS-NAS bauen:
 ```bash
 cd /DATA/AppData/pixel-photo-uploader
-docker build -t pixel-photo-uploader:3.3.33 .
+docker build -t pixel-photo-uploader:3.3.34 .
 ```
 
 Oder vom Entwicklungsrechner übertragen:
 ```bash
 # Auf dem Mac/PC:
-docker save pixel-photo-uploader:3.3.33 | gzip > pixel-photo-uploader-3.3.33.tar.gz
-scp pixel-photo-uploader-3.3.33.tar.gz user@<ZIMAOS-IP>:/DATA/AppData/pixel-photo-uploader/
+docker save pixel-photo-uploader:3.3.34 | gzip > pixel-photo-uploader-3.3.34.tar.gz
+scp pixel-photo-uploader-3.3.34.tar.gz user@<ZIMAOS-IP>:/DATA/AppData/pixel-photo-uploader/
 
 # Auf ZimaOS via SSH:
-docker load < /DATA/AppData/pixel-photo-uploader/pixel-photo-uploader-3.3.33.tar.gz
+docker load < /DATA/AppData/pixel-photo-uploader/pixel-photo-uploader-3.3.34.tar.gz
 ```
 
 ### 2. Im ZimaOS App-Manager installieren
@@ -132,6 +132,7 @@ Gemeldet werden (inkl. sichtbarem Warnbanner in der Web-UI und einmaliger Entwar
 - **Upload-Stillstand**: offene/gestagete Arbeit wartet mindestens `AlertStallHours` (Standard: 6 h) ohne echten Pixel-Rückbeleg (reine „Assumed completed“-Einträge zählen nicht; bei leerer Queue kein Fehlalarm).
 - **Pixel nicht erreichbar**: Google-Fotos-Wächter meldet `offline`/`stale` und `companion-log.txt` ist ebenfalls älter als `AlertStallHours`. Der Text unterscheidet einen reinen ADB-Messausfall („Wächter kann das Gerät nicht messen“) von einem wirklich weggebliebenen Pixel (kein Resilio-Lebenszeichen) — kein irreführender Hinweis auf „Strom/Freigabe“.
 - **App braucht manuellen Reset**: die Companion-App hängt in Phase `FEHLER` ohne automatischen Rückweg (Spiegel von `RecoveryPolicy.retryable()`), z. B. „Google Fotos ist nicht installiert“ oder der 72-h-Timeout. Transiente Fehler, die sich nach 5/15/30 Minuten selbst zurücksetzen, lösen keinen Reset-Alarm aus.
+- **Bedienungshilfe ausgefallen**: die Companion-App meldet einen Bedienungshilfen-Fehler (`[BEDIENUNGSHILFE]` im geteilten Log, z. B. Dienst beendet oder Ausnahme im Poll) und danach kommt keine Erholung („verbunden“/„arbeitet wieder“) mehr — etwa, weil die Bedienungshilfe in den Android-Einstellungen ausgeschaltet wurde.
 - **Wächter-Alarm**: Google Fotos hängt oder Pixel ist gesperrt.
 - **Watcher-Fehler / Hänger**: 3 aufeinanderfolgende Zyklusfehler oder Selbst-Neustart nach Hänger.
 
