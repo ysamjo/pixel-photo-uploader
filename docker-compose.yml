@@ -111,10 +111,10 @@ x-casaos:
     - amd64
     - arm64
   version: "3.3.33"
-  update_at: "2026-12-03"
+  update_at: "2026-12-13"
   release_notes:
-    en_US: Upload stall and Pixel offline notifications (ntfy/Telegram/webhook, Web-UI banner) and cleanup of completed ghost entries in unverified.csv.
-    de_DE: "Benachrichtigungen bei Upload-Stillstand und Pixel-Ausfall (ntfy/Telegram/Webhook, Web-UI-Warnbanner) sowie Bereinigung von Geistereinträgen in unverified.csv."
+    en_US: Companion errors without automatic recovery now trigger a manual-reset alert, and a pure ADB port failure is reported as such instead of a misleading power/sharing message.
+    de_DE: "Companion-Fehler ohne automatischen Rückweg lösen jetzt einen Manuell-Reset-Alarm aus; ein reiner ADB-Port-Ausfall wird als solcher gemeldet statt einer irreführenden Strom-/Freigabe-Meldung."
   website: https://github.com/ysamjo/pixel-photo-uploader
   repo: https://github.com/ysamjo/pixel-photo-uploader
   support: https://github.com/ysamjo/pixel-photo-uploader/issues
