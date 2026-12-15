@@ -28,7 +28,7 @@ services:
       PPU_STATE_DIR: /data/state
     volumes:
       # Archiv: hierher wird nur sortiert, daraus wird nur kopiert.
-      - /DATA/Media/Photos/Archiv:/data/archive
+      - /media/Data_1/Pictures:/data/archive
       # Ein-Ordner-Prinzip: genau dieser Ordner wird per Resilio mit dem Pixel geteilt.
       # Er liegt in Resilios Sync-Wurzel (/sync), damit die Sync-App ihn überhaupt sehen kann.
       - /DATA/AppData/resilio-sync/data/pixelsync:/data/pixelsync
@@ -45,7 +45,7 @@ services:
       # "rm -rf Archiv/Altbestand" wuerde sonst durch ihn hindurch den Bestand loeschen.
       # Nach dem Aktivieren genau EINEN Vollabgleich einreihen (Web-UI), sonst
       # ueberspringt der Grundabgleich den Ordner wegen zu alter Schreibzeit.
-      # - /media/Data_1/Pictures:/data/archive/Altbestand:ro
+      # - /media/Altbestand:/data/archive/Altbestand:ro
 
   watcher:
     image: pixel-photo-uploader:3.3.34
@@ -60,7 +60,7 @@ services:
     environment:
       PPU_STATE_DIR: /data/state
     volumes:
-      - /DATA/Media/Photos/Archiv:/data/archive
+      - /media/Data_1/Pictures:/data/archive
       - /DATA/AppData/resilio-sync/data/pixelsync:/data/pixelsync
       - /DATA/AppData/resilio-sync/data/pixelsync/staging:/data/staging
       - /DATA/AppData/resilio-sync/data/pixelsync/control:/data/control
@@ -70,7 +70,7 @@ services:
       - /DATA/Media/Photos/_eingang-inbox:/data/inbox
       # Beide Dienste muessen denselben Bestand sehen, sonst rechnet der Server
       # Batches ab, die der Watcher nie katalogisiert hat (oder umgekehrt).
-      # - /media/Data_1/Pictures:/data/archive/Altbestand:ro
+      # - /media/Altbestand:/data/archive/Altbestand:ro
 
   photos-watchdog:
     image: pixel-photo-uploader:3.3.34

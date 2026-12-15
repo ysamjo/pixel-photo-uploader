@@ -104,7 +104,7 @@ docker load < /DATA/AppData/pixel-photo-uploader/pixel-photo-uploader-3.3.34.tar
 
 1. In ZimaOS auf **App Store** -> **Install a customized app** klicken.
 2. Den Inhalt der [docker-compose.yml](docker-compose.yml) einfügen.
-3. Die Hostpfade bei Bedarf anpassen (Standard: `/DATA/Media/Photos/Archiv`, `/DATA/AppData/pixel-photo-uploader/...`).
+3. Die Hostpfade bei Bedarf anpassen (Standard: `/media/Data_1/Pictures`, `/DATA/AppData/pixel-photo-uploader/...`).
 4. Installieren & starten.
 
 ### 3. Resilio Sync einrichten
