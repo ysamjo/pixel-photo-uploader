@@ -61,7 +61,7 @@ Regeln, kurz:
 
 | Host (anpassbar) | Container (fest) | Zweck |
 | --- | --- | --- |
-| `/DATA/Media/Photos/Archiv` | `/data/archive` | Archiv `JJJJ.MM`, nur Kopierquelle |
+| `/media/Data_1/Pictures` | `/data/archive` | Archiv `JJJJ.MM`, nur Kopierquelle |
 | `/DATA/AppData/resilio-sync/data/pixelsync` | `/data/pixelsync` | **einzige** Resilio-Freigabe (bidirektional), liegt in Resilios Sync-Wurzel `/sync` |
 | … Unterordner `staging` | `/data/staging` | `Batches/<id>` + `_batch-manifest.json` |
 | … Unterordner `control` | `/data/control` | `receipt-*.json` vom Pixel |
@@ -104,7 +104,7 @@ mitgeben will, **hängt ihn als Bind-Mount unter das Archiv** — die beiden
 auskommentierten Zeilen in `docker-compose.yml` sind genau dafür:
 
 ```yaml
-- /media/Data_1/Pictures:/data/archive/Altbestand:ro
+- /media/Altbestand:/data/archive/Altbestand:ro
 ```
 
 Danach in der Web-UI **einmal „Vollabgleich"** einreihen. Ohne ihn bleibt der
