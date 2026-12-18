@@ -2,6 +2,8 @@ package de.pixelphotouploader.companion;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Environment;
+import android.os.StatFs;
 
 import androidx.annotation.NonNull;
 import androidx.work.Worker;
@@ -38,7 +40,19 @@ public class HeartbeatWorker extends Worker {
             if (decision == HeartbeatPolicy.Decision.RESTART_MONITOR) {
                 BackupMonitorService.start(context);
             }
-            String message = HeartbeatPolicy.message(decision);
+            long freeBytes = -1L;
+            long totalBytes = -1L;
+            try {
+                StatFs stat = new StatFs(storageProbePath(context).getAbsolutePath());
+                freeBytes = stat.getAvailableBytes();
+                totalBytes = stat.getTotalBytes();
+            } catch (Throwable ignored) {
+                // Eine gescheiterte Speichermessung darf das Lebenszeichen
+                // niemals verhindern: dann eben ohne Speicher-Tag.
+                freeBytes = -1L;
+                totalBytes = -1L;
+            }
+            String message = HeartbeatPolicy.messageWithStorage(decision, freeBytes, totalBytes);
             if (message != null) AppState.logHeartbeat(context, message);
             return Result.success();
         } catch (Throwable error) {
@@ -53,5 +67,37 @@ public class HeartbeatWorker extends Worker {
             } catch (Throwable ignored) { }
             return Result.failure();
         }
+    }
+
+    /**
+     * Verzeichnis fuer die Speichermessung: zuerst der konfigurierte
+     * Staging-Ordner (dort landen die Batches), dann der Kontrollordner, dann
+     * das Datenverzeichnis der App. Gemessen wird nur auf einem existierenden
+     * Ordner; {@link StatFs} braucht einen echten Pfad.
+     */
+    private static java.io.File storageProbePath(Context context) {
+        java.io.File staging = firstExistingFolder(context);
+        if (staging != null) return staging;
+        java.io.File data = Environment.getDataDirectory();
+        if (data != null && data.exists()) return data;
+        return context.getFilesDir();
+    }
+
+    private static java.io.File firstExistingFolder(Context context) {
+        try {
+            SharedPreferences prefs = AppState.prefs(context);
+            for (String candidate : prefs.getString("folders", AppState.DEFAULT_FOLDERS).split("\\r?\\n")) {
+                String trimmed = candidate.trim();
+                if (trimmed.isEmpty()) continue;
+                java.io.File folder = new java.io.File(trimmed);
+                if (folder.isDirectory()) return folder;
+            }
+            String control = prefs.getString("controlFolder", AppState.DEFAULT_CONTROL_FOLDER).trim();
+            if (!control.isEmpty()) {
+                java.io.File folder = new java.io.File(control);
+                if (folder.isDirectory()) return folder;
+            }
+        } catch (Throwable ignored) { }
+        return null;
     }
 }
