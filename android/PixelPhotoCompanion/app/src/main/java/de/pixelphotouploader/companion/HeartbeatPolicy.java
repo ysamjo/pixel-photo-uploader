@@ -52,4 +52,28 @@ final class HeartbeatPolicy {
                 return null;
         }
     }
+
+    /**
+     * Speicher-Tag fuer die Protokollzeile, z. B. {@code [SPEICHER frei=1 gesamt=2]}.
+     * Leerer String heisst: keine (gueltige) Messung, also nichts anhaengen.
+     */
+    static String formatStorage(long freeBytes, long totalBytes) {
+        if (totalBytes > 0 && freeBytes >= 0 && freeBytes <= totalBytes) {
+            return "[SPEICHER frei=" + freeBytes + " gesamt=" + totalBytes + "]";
+        }
+        return "";
+    }
+
+    /**
+     * Protokollzeile mit angehaengtem Speicher-Tag. {@code null} bleibt
+     * {@code null} (bewusst pausierte Ueberwachung schreibt nichts); eine
+     * ungueltige Messung laesst die Zeile unveraendert.
+     */
+    static String messageWithStorage(Decision decision, long freeBytes, long totalBytes) {
+        String message = message(decision);
+        if (message == null) return null;
+        String storage = formatStorage(freeBytes, totalBytes);
+        if (storage.isEmpty()) return message;
+        return message + " " + storage;
+    }
 }
