@@ -346,3 +346,112 @@ def test_notify_token_nicht_im_klartext_und_ungueltige_stunden_sicher(client, tm
     status2 = client.get("/api/status").json()
     assert status2["configured"] is True
     assert status2["setup"]["AlertStallHours"] == "6"
+
+
+def test_dashboard_route_und_statische_assets(client):
+    home = client.get("/")
+    assert home.status_code == 200
+    assert 'href="/dashboard"' in home.text
+
+    dash = client.get("/dashboard")
+    assert dash.status_code == 200
+    assert "Pixel Photo Uploader" in dash.text
+    assert "/static/dashboard.css" in dash.text
+    assert "/static/dashboard.js" in dash.text
+
+    css = client.get("/static/dashboard.css")
+    assert css.status_code == 200
+    assert "text/css" in css.headers["content-type"]
+    assert "color-scheme: light dark" in css.text
+
+    js = client.get("/static/dashboard.js")
+    assert js.status_code == 200
+    assert "javascript" in js.headers["content-type"]
+
+    assert client.get("/static/unknown.js").status_code == 404
+    assert client.get("/static/..%2Fserver.py").status_code == 404
+
+
+def test_sync_und_setup_liefern_json_bei_accept_header(client, tmp_path):
+    bad = client.post(
+        "/api/setup",
+        data={"SourceRoot": "", "StagingRoot": "", "ControlRoot": ""},
+        headers={"Accept": "application/json"},
+    )
+    assert bad.status_code == 200
+    assert bad.json()["ok"] is False
+
+    good = client.post(
+        "/api/setup",
+        data={
+            "SourceRoot": str(tmp_path / "archive"),
+            "StagingRoot": str(tmp_path / "staging"),
+            "ControlRoot": str(tmp_path / "control"),
+        },
+        headers={"Accept": "application/json"},
+    )
+    assert good.status_code == 200
+    assert good.json()["ok"] is True
+
+    sync = client.post(
+        "/api/sync",
+        data={"kind": "sync"},
+        headers={"Accept": "application/json"},
+        follow_redirects=False,
+    )
+    assert sync.status_code == 200
+    assert sync.json()["ok"] is True
+    assert sync.json()["kind"] == "sync"
+
+
+def test_api_dashboard_endpoint_ohne_und_mit_daten(client, tmp_path):
+    from datetime import datetime, timezone
+    from app import completed_path
+    from app.night_report import RECEIPT_REASON
+    from app.store import append_blocked, upsert_unverified
+
+    unconf = client.get("/api/dashboard").json()
+    assert unconf["configured"] is False
+    assert unconf["issues"] == []
+
+    control = tmp_path / "control"
+    control.mkdir()
+    now_local = datetime.now(timezone.utc).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    (control / "companion-log.txt").write_text(
+        f"{now_local}  [LEBENSZEICHEN] WorkManager: Überwachung läuft. [SPEICHER frei=10737418240 gesamt=25769803776]\n"
+        f"{now_local}  [PHASE] Überwachung gestartet.\n",
+        encoding="utf-8",
+    )
+    assert client.post(
+        "/api/setup",
+        data={
+            "SourceRoot": str(tmp_path / "archive"),
+            "StagingRoot": str(tmp_path / "staging"),
+            "ControlRoot": str(control),
+        },
+        headers={"Accept": "application/json"},
+    ).json()["ok"] is True
+
+    now_iso = datetime.now(timezone.utc).isoformat()
+    completed_path().write_text(
+        "Fingerprint,Sha256,RelativePath,Size,CompletedUtc,Reason\n"
+        f"fp1,h1,2026.12/a.jpg,1073741824,{now_iso},{RECEIPT_REASON}\n",
+        encoding="utf-8",
+    )
+    append_blocked(
+        [{"Fingerprint": "fp2", "RelativePath": "2026.12/b.jpg", "Size": 100}],
+        reason="Zu groß",
+    )
+    upsert_unverified(
+        [{"Fingerprint": "fp3", "RelativePath": "2026.12/c.jpg", "Size": 200}],
+        reason="Kein Beleg",
+    )
+
+    data = client.get("/api/dashboard").json()
+    assert len(data["days"]) == 30
+    assert sum(data["days"].values()) == 1073741824
+    assert sum(data["days_count"].values()) == 1
+    assert data["storage"]["free_bytes"] == 10737418240
+    assert data["storage"]["total_bytes"] == 25769803776
+    assert [i["status"] for i in data["issues"]] == ["Blockiert", "Unbestätigt"]
+    assert any("[PHASE] Überwachung gestartet." in line for line in data["companion"]["important"])

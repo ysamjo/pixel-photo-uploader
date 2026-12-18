@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from email.header import decode_header
 from types import SimpleNamespace
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -92,6 +93,12 @@ def _phase_line(env, detail, offset_minutes=0):
 def _bedienung_line(env, detail, offset_minutes=0):
     stamp = env.now + timedelta(minutes=offset_minutes)
     return f"{stamp:%Y-%m-%d %H:%M:%S}  [BEDIENUNGSHILFE] {detail}"
+
+
+def _storage_line(env, free, total, minutes_old=0):
+    stamp = (env.now - timedelta(minutes=minutes_old)).astimezone(
+        ZoneInfo("Europe/Berlin"))
+    return f"{stamp:%Y-%m-%d %H:%M:%S}  Upload läuft  [SPEICHER frei={free} gesamt={total}]"
 
 
 def test_upload_stall_bei_langer_warteschlange(env):
@@ -461,3 +468,64 @@ def test_katalog_offene_datei_loest_upload_stall_aus(env):
     result = evaluate_and_notify(env.cfg, now=env.now + timedelta(hours=7),
                                  urlopen=_urlopen(records))
     assert result["sent"] == ["upload_stall"]
+
+
+def test_wenig_pixel_speicher_alarmiert(env):
+    """Frisch gemessener freier Speicher unter Batchgroesse (Standard 5 GiB) alarmiert."""
+    gib = 1024**3
+    _companion_log(env, [_storage_line(env, free=1 * gib, total=64 * gib)])
+    records = []
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
+    assert result["sent"] == ["pixel_storage_low"]
+    text = _text(records[0])
+    assert "Wenig Speicher auf dem Pixel" in text
+    assert "Batchgröße: 5 GiB" in text
+
+
+def test_veraltete_speichermessung_alarmiert_nicht(env):
+    """Eine Messung aelter als STORAGE_STALE_SECONDS (1 h) zaehlt nicht mehr."""
+    gib = 1024**3
+    _companion_log(env, [_storage_line(env, free=1 * gib, total=64 * gib,
+                                       minutes_old=90)])
+    records = []
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
+    assert result["sent"] == []
+    assert "pixel_storage_low" not in result["active"]
+
+
+def test_speicher_entwarnung_wenn_wieder_platz(env):
+    gib = 1024**3
+    _companion_log(env, [_storage_line(env, free=1 * gib, total=64 * gib)])
+    records = []
+    opener = _urlopen(records)
+    assert evaluate_and_notify(env.cfg, now=env.now, urlopen=opener)["sent"] == [
+        "pixel_storage_low"]
+    _companion_log(env, [
+        _storage_line(env, free=1 * gib, total=64 * gib, minutes_old=1),
+        _storage_line(env, free=20 * gib, total=64 * gib),
+    ])
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=opener)
+    assert result["cleared"] == ["pixel_storage_low"]
+    assert result["active_count"] == 0
+    assert "Entwarnung" in _text(records[1])
+
+
+def test_aktiver_speicheralarm_flattert_nicht_im_doze(env):
+    """Ein aktiver Speicheralarm bleibt bei 90 min Messluecke aktiv (kein Doze-Flapping)."""
+    gib = 1024**3
+    _companion_log(env, [_storage_line(env, free=1 * gib, total=64 * gib)])
+    records = []
+    opener = _urlopen(records)
+    assert evaluate_and_notify(env.cfg, now=env.now, urlopen=opener)["sent"] == [
+        "pixel_storage_low"]
+
+    # 90 min spaeter ohne neuen Herzschlag: bleibt aktiv, keine Entwarnung.
+    later = env.now + timedelta(minutes=90)
+    res_hold = evaluate_and_notify(env.cfg, now=later, urlopen=opener)
+    assert res_hold["cleared"] == []
+    assert "pixel_storage_low" in res_hold["active"]
+
+    # Erst nach mehr als 6 h ohne Messung wird die alte Speichermeldung verworfen.
+    much_later = env.now + timedelta(hours=7)
+    res_clear = evaluate_and_notify(env.cfg, now=much_later, urlopen=opener)
+    assert res_clear["cleared"] == ["pixel_storage_low"]
