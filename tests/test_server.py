@@ -346,3 +346,59 @@ def test_notify_token_nicht_im_klartext_und_ungueltige_stunden_sicher(client, tm
     status2 = client.get("/api/status").json()
     assert status2["configured"] is True
     assert status2["setup"]["AlertStallHours"] == "6"
+
+
+def test_dashboard_route_und_statische_assets(client):
+    home = client.get("/")
+    assert home.status_code == 200
+    assert 'href="/dashboard"' in home.text
+
+    dash = client.get("/dashboard")
+    assert dash.status_code == 200
+    assert "Pixel Photo Uploader" in dash.text
+    assert "/static/dashboard.css" in dash.text
+    assert "/static/dashboard.js" in dash.text
+
+    css = client.get("/static/dashboard.css")
+    assert css.status_code == 200
+    assert "text/css" in css.headers["content-type"]
+    assert "color-scheme: light dark" in css.text
+
+    js = client.get("/static/dashboard.js")
+    assert js.status_code == 200
+    assert "javascript" in js.headers["content-type"]
+
+    assert client.get("/static/unknown.js").status_code == 404
+    assert client.get("/static/..%2Fserver.py").status_code == 404
+
+
+def test_sync_und_setup_liefern_json_bei_accept_header(client, tmp_path):
+    bad = client.post(
+        "/api/setup",
+        data={"SourceRoot": "", "StagingRoot": "", "ControlRoot": ""},
+        headers={"Accept": "application/json"},
+    )
+    assert bad.status_code == 200
+    assert bad.json()["ok"] is False
+
+    good = client.post(
+        "/api/setup",
+        data={
+            "SourceRoot": str(tmp_path / "archive"),
+            "StagingRoot": str(tmp_path / "staging"),
+            "ControlRoot": str(tmp_path / "control"),
+        },
+        headers={"Accept": "application/json"},
+    )
+    assert good.status_code == 200
+    assert good.json()["ok"] is True
+
+    sync = client.post(
+        "/api/sync",
+        data={"kind": "sync"},
+        headers={"Accept": "application/json"},
+        follow_redirects=False,
+    )
+    assert sync.status_code == 200
+    assert sync.json()["ok"] is True
+    assert sync.json()["kind"] == "sync"

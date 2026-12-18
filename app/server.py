@@ -14,10 +14,16 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 try:
-    from fastapi import FastAPI, Request
-    from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+    from fastapi import FastAPI, HTTPException, Request
+    from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
 except ImportError:  # pragma: no cover
-    FastAPI = Request = None  # type: ignore
+    FastAPI = HTTPException = Request = Response = None  # type: ignore
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_ASSETS = {
+    "dashboard.css": "text/css; charset=utf-8",
+    "dashboard.js": "application/javascript; charset=utf-8",
+}
 
 from . import (APP_VERSION, DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOURS,
                MAX_ALERT_REPEAT_HOURS, MAX_ALERT_STALL_HOURS,
@@ -356,7 +362,8 @@ def render_page(info: dict, log_lines=(), message: str = "",
         f"<style>{PAGE_STYLE}</style></head><body>"
         "<h1>Pixel Photo Uploader</h1>"
         f"<p class=\"sub\">v{_esc(info.get('version'))} &middot; App + Resilio "
-        f"&middot; <span class=\"pill {css}\">{_esc(state)}</span></p>"
+        f"&middot; <span class=\"pill {css}\">{_esc(state)}</span> "
+        "&middot; <a href=\"/dashboard\">Modernes Dashboard öffnen &rarr;</a></p>"
         f"{_alert_banner(info)}{note}{status_section}{actions}{setup}"
         f"{watchdog_section}{pixel_section}"
         "<h2>Letzte Meldungen</h2><section>"
@@ -465,15 +472,37 @@ def create_app() -> "FastAPI":
     def index() -> str:
         return _page()
 
-    @app.post("/api/setup", response_class=HTMLResponse)
-    async def setup(request: "Request") -> str:
+    @app.get("/dashboard", response_class=HTMLResponse)
+    def dashboard_page() -> str:
+        return (STATIC_DIR / "dashboard.html").read_text(encoding="utf-8")
+
+    @app.get("/static/{asset}")
+    def static_asset(asset: str):
+        media_type = STATIC_ASSETS.get(asset)
+        if not media_type:
+            raise HTTPException(status_code=404, detail="Asset not found")
+        path = STATIC_DIR / asset
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Asset not found")
+        return Response(
+            content=path.read_text(encoding="utf-8"),
+            media_type=media_type,
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.post("/api/setup")
+    async def setup(request: "Request"):
         form = _form(await request.body())
         result = handle_setup(form)
-        return _page(result["message"], result.get("message_kind", "ok"), form)
+        if "application/json" in request.headers.get("accept", "").lower():
+            return {"ok": bool(result["ok"]), "message": result["message"]}
+        return HTMLResponse(_page(result["message"], result.get("message_kind", "ok"), form))
 
     @app.post("/api/sync")
-    async def sync_now(request: "Request") -> "RedirectResponse":
-        handle_request_sync(_form(await request.body()))
+    async def sync_now(request: "Request"):
+        result = handle_request_sync(_form(await request.body()))
+        if "application/json" in request.headers.get("accept", "").lower():
+            return result
         return RedirectResponse(url="/", status_code=303)
 
     @app.post("/api/notify/test")
@@ -509,6 +538,18 @@ def create_app() -> "FastAPI":
                     "hint": "Noch nicht eingerichtet: Seite oeffnen und Einrichtung ausfuellen."}
         except ValueError as exc:
             return {"version": APP_VERSION, "configured": False, "hint": str(exc)}
+
+    @app.get("/api/dashboard")
+    def api_dashboard() -> dict:
+        from .config import load_config
+        from .dashboard import dashboard_report
+        try:
+            cfg = load_config()
+        except (FileNotFoundError, ValueError) as exc:
+            return {"configured": False, "hint": str(exc),
+                    "days": {}, "days_count": {}, "storage": None,
+                    "issues": [], "companion": {"recent": [], "important": []}}
+        return dashboard_report(cfg)
 
     @app.get("/api/photos-watchdog")
     def api_watchdog() -> dict:
