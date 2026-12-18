@@ -20,12 +20,13 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 
 from . import (DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOURS,
                MAX_ALERT_REPEAT_HOURS, MAX_ALERT_STALL_HOURS,
-               MIN_ALERT_REPEAT_HOURS, MIN_ALERT_STALL_HOURS,
-               alert_state_path, completed_path, state_root)
-from .util import clamp, write_log
+               MAX_BATCH_GIB, MIN_ALERT_REPEAT_HOURS, MIN_ALERT_STALL_HOURS,
+               MIN_BATCH_GIB, alert_state_path, completed_path, state_root)
+from .util import batch_capacity_bytes, clamp, write_log
 
 ALERT_KINDS = ("pixel_offline", "watchdog_alert", "upload_stall",
-               "companion_error", "accessibility_error", "watcher_error")
+               "companion_error", "accessibility_error", "watcher_error",
+               "pixel_storage_low")
 LABELS = {
     "pixel_offline": "Pixel nicht erreichbar",
     "watchdog_alert": "Google-Fotos-Wächter meldet Alarm",
@@ -33,6 +34,7 @@ LABELS = {
     "companion_error": "App braucht manuellen Reset",
     "accessibility_error": "Bedienungshilfe ausgefallen",
     "watcher_error": "Watcher-Fehler",
+    "pixel_storage_low": "Wenig Speicher auf dem Pixel",
 }
 RETRY_AFTER_ERROR = timedelta(minutes=15)
 WATCHDOG_FRESH_SECONDS = 150
@@ -452,6 +454,24 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
     accessibility_err = _accessibility_error(cfg, now)
     if accessibility_err is not None:
         found["accessibility_error"] = accessibility_err
+
+    from .batches import batch_gib_clamped
+    from .dashboard import latest_pixel_storage
+
+    storage = latest_pixel_storage(cfg.get("ControlRoot"), now=now)
+    if storage and not storage["stale"]:
+        batch_gib = batch_gib_clamped(cfg)
+        capacity = batch_capacity_bytes(batch_gib, MIN_BATCH_GIB, MAX_BATCH_GIB)
+        if storage["free_bytes"] < capacity:
+            free_gib = storage["free_bytes"] / 1024**3
+            total_gib = storage["total_bytes"] / 1024**3
+            found["pixel_storage_low"] = (
+                datetime.fromtimestamp(storage["observed_epoch_ms"] / 1000,
+                                       tz=timezone.utc),
+                f"Wenig Speicher auf dem Pixel: nur {free_gib:.2f} GiB von "
+                f"{total_gib:.2f} GiB frei (Batchgröße: {batch_gib:g} GiB). "
+                "Resilio-Papierkorb oder Speicher am Pixel prüfen.",
+            )
     return found
 
 
