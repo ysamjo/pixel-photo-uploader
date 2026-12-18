@@ -341,7 +341,7 @@
       const cnt = Number(countObj[chosen[0]] || 0);
       $("chart-summary").textContent = `${fmtShortDay(chosen[0])}: ${fmtGiBShort(chosen[1])} (${fmtInt(cnt)} Dateien)`;
     } else {
-      $("chart-summary").textContent = `${fmtGiBShort(total)} bestätigt (${state.chartSpan} Tage)`;
+      $("chart-summary").textContent = `${fmtGiBShort(total)} bestätigt (${entries.length} Tage)`;
     }
   }
 
@@ -362,7 +362,8 @@
     const free = Number(disk.free_bytes || 0);
     const total = Number(disk.total_bytes || 0);
     const usedPct = total > 0 ? Math.min(100, Math.max(0, ((total - free) / total) * 100)) : 0;
-    const batchGiB = Number((state.status && state.status.batch_gib) || 5);
+    const rawBatch = Number((state.status && state.status.batch_gib) || 5);
+    const batchGiB = Number.isFinite(rawBatch) ? Math.min(10, Math.max(0.25, rawBatch)) : 5;
     const isLow = free < batchGiB * GIB;
 
     wrap.appendChild(

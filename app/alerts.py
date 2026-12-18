@@ -38,6 +38,7 @@ LABELS = {
 }
 RETRY_AFTER_ERROR = timedelta(minutes=15)
 WATCHDOG_FRESH_SECONDS = 150
+STORAGE_HOLD_STALE_SECONDS = 6 * 3600
 TITLE = "Pixel Photo Uploader"
 
 # Datei-Caches nach (Pfad, mtime_ns, size), damit 180k-Eintraege-CSVs nicht
@@ -459,15 +460,20 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
     from .dashboard import latest_pixel_storage
 
     storage = latest_pixel_storage(cfg.get("ControlRoot"), now=now)
-    if storage and not storage["stale"]:
+    if storage:
         batch_gib = batch_gib_clamped(cfg)
         capacity = batch_capacity_bytes(batch_gib, MIN_BATCH_GIB, MAX_BATCH_GIB)
-        if storage["free_bytes"] < capacity:
+        was_low = bool((state.get("alerts") or {}).get("pixel_storage_low", {}).get("active"))
+        observed_dt = datetime.fromtimestamp(storage["observed_epoch_ms"] / 1000, tz=timezone.utc)
+        age_seconds = max(0.0, (now - observed_dt).total_seconds())
+        # Neu ausloesen nur mit frischer Messung; bereits aktiven Alarm im Doze
+        # erst nach 6 h Messluecke oder nach frischer Entwarnung aufheben (kein Flapping).
+        usable = (not storage["stale"]) or (was_low and age_seconds <= STORAGE_HOLD_STALE_SECONDS)
+        if usable and storage["free_bytes"] < capacity:
             free_gib = storage["free_bytes"] / 1024**3
             total_gib = storage["total_bytes"] / 1024**3
             found["pixel_storage_low"] = (
-                datetime.fromtimestamp(storage["observed_epoch_ms"] / 1000,
-                                       tz=timezone.utc),
+                observed_dt,
                 f"Wenig Speicher auf dem Pixel: nur {free_gib:.2f} GiB von "
                 f"{total_gib:.2f} GiB frei (Batchgröße: {batch_gib:g} GiB). "
                 "Resilio-Papierkorb oder Speicher am Pixel prüfen.",

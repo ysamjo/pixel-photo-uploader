@@ -508,3 +508,24 @@ def test_speicher_entwarnung_wenn_wieder_platz(env):
     assert result["cleared"] == ["pixel_storage_low"]
     assert result["active_count"] == 0
     assert "Entwarnung" in _text(records[1])
+
+
+def test_aktiver_speicheralarm_flattert_nicht_im_doze(env):
+    """Ein aktiver Speicheralarm bleibt bei 90 min Messluecke aktiv (kein Doze-Flapping)."""
+    gib = 1024**3
+    _companion_log(env, [_storage_line(env, free=1 * gib, total=64 * gib)])
+    records = []
+    opener = _urlopen(records)
+    assert evaluate_and_notify(env.cfg, now=env.now, urlopen=opener)["sent"] == [
+        "pixel_storage_low"]
+
+    # 90 min spaeter ohne neuen Herzschlag: bleibt aktiv, keine Entwarnung.
+    later = env.now + timedelta(minutes=90)
+    res_hold = evaluate_and_notify(env.cfg, now=later, urlopen=opener)
+    assert res_hold["cleared"] == []
+    assert "pixel_storage_low" in res_hold["active"]
+
+    # Erst nach mehr als 6 h ohne Messung wird die alte Speichermeldung verworfen.
+    much_later = env.now + timedelta(hours=7)
+    res_clear = evaluate_and_notify(env.cfg, now=much_later, urlopen=opener)
+    assert res_clear["cleared"] == ["pixel_storage_low"]

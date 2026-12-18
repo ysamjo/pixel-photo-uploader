@@ -39,6 +39,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 body {
   margin: 0;
   font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -1155,5 +1159,15 @@ h3 {
   }
   .kpi strong {
     font-size: 25px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .refresh-btn.spinning .refresh-icon svg {
+    animation: none;
+  }
+  .progress-fill,
+  .bar-col {
+    transition: none;
   }
 }

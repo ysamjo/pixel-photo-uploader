@@ -169,3 +169,13 @@ def test_dashboard_report_struktur_und_companion_filter(env):
     assert any("[PHASE]" in line for line in important)
     assert any("[FEHLER]" in line for line in important)
     assert not any("[LEBENSZEICHEN]" in line for line in important)
+
+
+def test_kaputte_csv_dateien_erzeugen_keinen_abbruch(env):
+    completed_path().write_bytes(b"\xff\xfe\x00invalid-utf8")
+    blocked_path().write_bytes(b"\xff\xfe\x00invalid-utf8")
+    unverified_path().write_bytes(b"\xff\xfe\x00invalid-utf8")
+    bytes_by_day, count_by_day = daily_verified_uploads(days=7, now=NOW)
+    assert len(bytes_by_day) == 7 and sum(bytes_by_day.values()) == 0
+    assert sum(count_by_day.values()) == 0
+    assert problem_files() == []

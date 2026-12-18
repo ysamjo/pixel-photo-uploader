@@ -86,7 +86,8 @@ def latest_pixel_storage(control_root, now: datetime | float | None = None) -> d
         observed = local.astimezone(timezone.utc)
         if observed > current:
             observed = current
-        found = (free, total, observed)
+        if found is None or observed >= found[2]:
+            found = (free, total, observed)
     if found is None:
         return None
     free, total, observed = found
@@ -143,7 +144,7 @@ def daily_verified_uploads(days: int = 30, path: Path | None = None,
                     size = 0
                 bytes_by_day[key] += size
                 count_by_day[key] += 1
-    except OSError:
+    except (OSError, UnicodeDecodeError, csv.Error):
         pass
     return bytes_by_day, count_by_day
 
@@ -163,7 +164,11 @@ def problem_files(blocked_file: Path | None = None,
     (fruehestes RetryAfterUtc zuerst, bei Gleichstand nach Pfad).
     """
     blocked: list[tuple[datetime, dict]] = []
-    for row in load_blocked(Path(blocked_file) if blocked_file else None):
+    try:
+        blocked_rows = load_blocked(Path(blocked_file) if blocked_file else None)
+    except (OSError, UnicodeDecodeError, csv.Error):
+        blocked_rows = []
+    for row in blocked_rows:
         stamp = _parse_iso(row.get("BlockedUtc"))
         blocked.append((stamp or datetime.min.replace(tzinfo=timezone.utc), {
             "status": "Blockiert",
@@ -177,7 +182,11 @@ def problem_files(blocked_file: Path | None = None,
     blocked.sort(key=lambda item: item[0], reverse=True)
 
     unverified: list[tuple[datetime, str, dict]] = []
-    for row in load_unverified(Path(unverified_file) if unverified_file else None):
+    try:
+        unverified_rows = load_unverified(Path(unverified_file) if unverified_file else None)
+    except (OSError, UnicodeDecodeError, csv.Error):
+        unverified_rows = []
+    for row in unverified_rows:
         stamp = _parse_iso(row.get("RetryAfterUtc"))
         path_text = str(row.get("RelativePath", ""))
         unverified.append((stamp or datetime.max.replace(tzinfo=timezone.utc),
