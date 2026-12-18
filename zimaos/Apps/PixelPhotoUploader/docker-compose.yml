@@ -11,7 +11,7 @@ name: pixel-photo-uploader
 
 services:
   server:
-    image: pixel-photo-uploader:3.3.34
+    image: pixel-photo-uploader:3.3.35
     restart: unless-stopped
     command: ["uvicorn", "app.server:app", "--host", "0.0.0.0", "--port", "8000"]
     healthcheck:
@@ -48,7 +48,7 @@ services:
       # - /media/Altbestand:/data/archive/Altbestand:ro
 
   watcher:
-    image: pixel-photo-uploader:3.3.34
+    image: pixel-photo-uploader:3.3.35
     restart: unless-stopped
     command: ["python", "-m", "app.cli", "watch", "--poll-seconds", "60"]
     healthcheck:
@@ -73,7 +73,7 @@ services:
       # - /media/Altbestand:/data/archive/Altbestand:ro
 
   photos-watchdog:
-    image: pixel-photo-uploader:3.3.34
+    image: pixel-photo-uploader:3.3.35
     restart: unless-stopped
     command: ["python", "-m", "app.photos_watchdog", "--device", "192.168.178.53:5555", "--allow-restart"]
     healthcheck:
@@ -110,11 +110,11 @@ x-casaos:
   architectures:
     - amd64
     - arm64
-  version: "3.3.34"
-  update_at: "2026-12-14"
+  version: "3.3.35"
+  update_at: "2026-12-18"
   release_notes:
-    en_US: "Companion 1.2.18: on-device watchdog allows up to three Google Photos restarts per batch, accessibility-service errors land tagged in the shared log with a dedicated alert, and a WorkManager heartbeat every 15 minutes keeps the Pixel sign of life fresh."
-    de_DE: "Companion 1.2.18: On-Device-Wächter erlaubt bis zu drei Google-Fotos-Neustarts pro Batch, Bedienungshilfen-Fehler landen getaggt im geteilten Log mit eigenem Alarm, und ein WorkManager-Herzschlag alle 15 Minuten hält das Pixel-Lebenszeichen frisch."
+    en_US: "Modern vanilla dashboard at /dashboard (7/30-day verified upload history, ETA, searchable problem files, dark mode, full setup & alerts), plus Companion 1.2.19 StatFs storage heartbeat with low-storage alert."
+    de_DE: "Modernes Vanilla-Dashboard unter /dashboard (7-/30-Tage-Uploadverlauf nur aus echten Rückbelegen, Restzeit, durchsuchbare Problemdateien, Dark Mode, Einrichtung & Alarme) sowie Companion 1.2.19 mit Pixel-Speichermeldung im Herzschlag und Speicher-Alarm."
   website: https://github.com/ysamjo/pixel-photo-uploader
   repo: https://github.com/ysamjo/pixel-photo-uploader
   support: https://github.com/ysamjo/pixel-photo-uploader/issues
