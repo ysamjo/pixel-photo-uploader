@@ -234,6 +234,37 @@
         </article>
       </div>
 
+      <article class="card live-link-card" id="pixel-live-card">
+        <div class="card-head wrap-head">
+          <h2>Pixel Live-Kanal (HTTP · reboot-sicher)</h2>
+          <span class="status-pill" id="live-link-pill" data-state="idle">
+            <span class="dot" aria-hidden="true"></span>
+            <span id="live-link-status">Kein HTTP-Kontakt</span>
+          </span>
+        </div>
+        <p class="muted-note" id="live-link-hint">
+          Direkter Diagnose- und Steuerkanal ohne ADB (ab Companion 1.2.20). Startet nach jedem Pixel-Neustart automatisch mit.
+        </p>
+        <dl class="telemetry-grid" id="live-telemetry-grid" hidden>
+          <div class="tele-item"><dt>WLAN-IP</dt><dd id="tele-ip">–</dd></div>
+          <div class="tele-item"><dt>Akku</dt><dd id="tele-battery">–</dd></div>
+          <div class="tele-item"><dt>Phase</dt><dd id="tele-phase">–</dd></div>
+          <div class="tele-item"><dt>Bedienungshilfe</dt><dd id="tele-a11y">–</dd></div>
+          <div class="tele-item"><dt>Fotos Rest</dt><dd id="tele-remaining">–</dd></div>
+          <div class="tele-item"><dt>Companion</dt><dd id="tele-version">–</dd></div>
+        </dl>
+        <div class="cmd-actions" role="group" aria-label="Fernbefehle an das Pixel">
+          <button type="button" class="btn-secondary cmd-btn" data-cmd="diagnose">Diagnose abrufen</button>
+          <button type="button" class="btn-secondary cmd-btn" data-cmd="clear_archive">Resilio-Papierkorb leeren</button>
+          <button type="button" class="btn-secondary cmd-btn" data-cmd="restart_photos">Google Fotos neu starten</button>
+          <button type="button" class="btn-secondary cmd-btn" data-cmd="reset_error">Fehler zurücksetzen</button>
+        </div>
+        <div id="live-cmd-history" class="cmd-history" hidden>
+          <h3>Letzte Fernbefehle</h3>
+          <div id="live-cmd-list"></div>
+        </div>
+      </article>
+
       <article class="card issues-card" id="probleme">
         <div class="card-head wrap-head">
           <h2 id="issues-title">Problemdateien</h2>

@@ -548,8 +548,49 @@ def create_app() -> "FastAPI":
         except (FileNotFoundError, ValueError) as exc:
             return {"configured": False, "hint": str(exc),
                     "days": {}, "days_count": {}, "storage": None,
-                    "issues": [], "companion": {"recent": [], "important": []}}
+                    "issues": [], "companion": {"recent": [], "important": []},
+                    "companion_link": None}
         return dashboard_report(cfg)
+
+    @app.post("/api/companion/heartbeat")
+    async def api_companion_heartbeat(request: "Request"):
+        from .companion_link import record_heartbeat
+        raw = await request.body()
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except (UnicodeDecodeError, ValueError):
+            raise HTTPException(status_code=400, detail="Ungültiges JSON")
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="JSON-Objekt erwartet")
+        reply = record_heartbeat(payload)
+        reply["server_version"] = APP_VERSION
+        return reply
+
+    @app.get("/api/companion/link")
+    def api_companion_link() -> dict:
+        from .companion_link import companion_link_summary
+        return companion_link_summary()
+
+    @app.post("/api/companion/command")
+    async def api_companion_command(request: "Request"):
+        from .companion_link import enqueue_command
+        raw = await request.body()
+        action = ""
+        content_type = request.headers.get("content-type", "").lower()
+        if "application/json" in content_type:
+            try:
+                body = json.loads(raw.decode("utf-8")) if raw else {}
+            except (UnicodeDecodeError, ValueError):
+                raise HTTPException(status_code=400, detail="Ungültiges JSON")
+            if isinstance(body, dict):
+                action = str(body.get("action", "")).strip()
+        else:
+            action = str(_form(raw).get("action", "")).strip()
+        try:
+            cmd = enqueue_command(action)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"ok": True, "command": cmd}
 
     @app.get("/api/photos-watchdog")
     def api_watchdog() -> dict:

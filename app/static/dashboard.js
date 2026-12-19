@@ -35,6 +35,22 @@
   ];
   const SERVER_LOG_RE = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+\[([A-Z]+)\]\s*(.*)$/;
   const THEME_KEY = "ppu-color-scheme";
+  const CMD_STATUS_LABELS = {
+    pending: "Ausstehend",
+    dispatched: "Zugestellt",
+    done: "Erledigt",
+    error: "Fehler",
+    expired: "Abgelaufen",
+  };
+  const CMD_LABELS = {
+    diagnose: "Diagnose abrufen",
+    clear_archive: "Resilio-Papierkorb leeren",
+    restart_photos: "Google Fotos neu starten",
+    reset_error: "Fehler zurücksetzen",
+  };
+
+  let cmdPollTimer = null;
+  let cmdPollStopAt = 0;
 
   const state = {
     view: "overview",
@@ -417,18 +433,176 @@
       miniWrap.hidden = true;
     }
 
-    // Full cards in logs view
+    // Full cards in logs view (prefer fresher HTTP log tail if companion_link is online)
+    const linkHb = state.report && state.report.companion_link && state.report.companion_link.last_heartbeat;
+    const httpTail = linkHb && Array.isArray(linkHb.log_tail) && linkHb.log_tail.length ? linkHb.log_tail : [];
+    const shownRecent = httpTail.length ? httpTail : recent;
     const grid = $("companion-logs-grid");
-    if (recent.length || important.length) {
+    if (shownRecent.length || important.length) {
       grid.hidden = false;
-      $("companion-recent-pre").textContent = recent.length
-        ? recent.join("\n")
+      $("companion-recent-pre").textContent = shownRecent.length
+        ? shownRecent.join("\n")
         : "(keine aktuellen Meldungen)";
       $("companion-important-pre").textContent = important.length
         ? important.join("\n")
         : "(keine Phasenwechsel oder Fehler)";
     } else {
       grid.hidden = true;
+    }
+  }
+
+  function fmtAge(seconds) {
+    if (seconds === null || seconds === undefined || !Number.isFinite(Number(seconds))) return "";
+    const s = Math.max(0, Math.round(Number(seconds)));
+    if (s < 60) return `vor ${s} s`;
+    const m = Math.floor(s / 60);
+    if (m < 60) return `vor ${m} min`;
+    const h = Math.floor(m / 60);
+    return `vor ${h} h`;
+  }
+
+  function fmtUptime(seconds) {
+    const s = Number(seconds);
+    if (!Number.isFinite(s) || s <= 0) return "";
+    const d = Math.floor(s / 86400);
+    const h = Math.floor((s % 86400) / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    if (d > 0) return `${d} T ${h} h`;
+    if (h > 0) return `${h} h ${m} min`;
+    return `${m} min`;
+  }
+
+  function renderCompanionLink(linkData) {
+    const link = linkData || (state.report && state.report.companion_link) || null;
+    const pill = $("live-link-pill");
+    const statusEl = $("live-link-status");
+    const hintEl = $("live-link-hint");
+    const grid = $("live-telemetry-grid");
+    const histWrap = $("live-cmd-history");
+    const listEl = $("live-cmd-list");
+
+    const hb = link && link.last_heartbeat ? link.last_heartbeat : null;
+    if (!link || !hb) {
+      pill.dataset.state = "idle";
+      statusEl.textContent = "Kein HTTP-Kontakt";
+      hintEl.textContent =
+        "Direkter Diagnose- und Steuerkanal ohne ADB (ab Companion 1.2.20). Startet nach jedem Pixel-Neustart automatisch mit.";
+      grid.hidden = true;
+    } else {
+      const ageLabel = fmtAge(link.age_seconds);
+      if (link.online) {
+        pill.dataset.state = "idle";
+        statusEl.textContent = ageLabel ? `Live verbunden (${ageLabel})` : "Live verbunden";
+      } else {
+        pill.dataset.state = "busy";
+        statusEl.textContent = ageLabel ? `Zuletzt ${ageLabel}` : "Getrennt";
+      }
+      const up = fmtUptime(hb.uptime_seconds);
+      const detail = hb.detail || hb.service_status || "";
+      hintEl.textContent = [detail, up ? `Pixel-Laufzeit: ${up}` : ""].filter(Boolean).join(" · ");
+
+      $("tele-ip").textContent = hb.wifi_ip || "–";
+      if (hb.battery_pct !== null && hb.battery_pct !== undefined) {
+        $("tele-battery").textContent = `${hb.battery_pct} %${hb.charging ? " (lädt)" : ""}`;
+      } else {
+        $("tele-battery").textContent = "–";
+      }
+      $("tele-phase").textContent = hb.phase || "–";
+      $("tele-a11y").textContent = hb.accessibility_enabled ? "Aktiv" : "Fehlt";
+      $("tele-remaining").textContent =
+        hb.photos_remaining !== null && hb.photos_remaining !== undefined && hb.photos_remaining >= 0
+          ? fmtInt(hb.photos_remaining)
+          : "–";
+      $("tele-version").textContent = hb.app_version ? `v${hb.app_version}` : "–";
+      grid.hidden = false;
+    }
+
+    const cmds = link && Array.isArray(link.commands) ? link.commands.slice(0, 5) : [];
+    clearEl(listEl);
+    if (!cmds.length) {
+      histWrap.hidden = true;
+    } else {
+      histWrap.hidden = false;
+      for (const c of cmds) {
+        const label = c.label || CMD_LABELS[c.action] || c.action;
+        const st = c.status || "pending";
+        const stText = CMD_STATUS_LABELS[st] || st;
+        const when = fmtDateTime(c.finished_at || c.dispatched_at || c.created_at);
+        listEl.appendChild(
+          el("div", { class: "cmd-row" }, [
+            el("strong", { text: label }),
+            el("span", { class: "cmd-status", "data-status": st, text: stText }),
+            el("span", { class: "cmd-result", text: c.result || (st === "pending" ? "Wartet auf nächsten Pixel-Kontakt …" : "") }),
+            el("time", { class: "event-time", text: when }),
+          ])
+        );
+      }
+    }
+
+    const hasPending = cmds.some((c) => c.status === "pending" || c.status === "dispatched");
+    if (hasPending) startCmdPolling();
+    else stopCmdPolling();
+  }
+
+  function stopCmdPolling() {
+    if (cmdPollTimer) {
+      clearInterval(cmdPollTimer);
+      cmdPollTimer = null;
+    }
+  }
+
+  function startCmdPolling() {
+    cmdPollStopAt = Date.now() + 120000;
+    if (cmdPollTimer) return;
+    cmdPollTimer = setInterval(async () => {
+      if (Date.now() > cmdPollStopAt) {
+        stopCmdPolling();
+        return;
+      }
+      try {
+        const res = await fetch("/api/companion/link", {
+          cache: "no-store",
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) return;
+        const link = await res.json();
+        if (state.report) state.report.companion_link = link;
+        renderCompanionLink(link);
+        renderCompanion();
+      } catch {}
+    }, 4000);
+  }
+
+  async function sendCompanionCommand(action) {
+    const label = CMD_LABELS[action] || action;
+    if (
+      (action === "reset_error" || action === "restart_photos") &&
+      !window.confirm(`Befehl „${label}“ ans Pixel senden?`)
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/companion/command", {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ action }),
+      });
+      const body = await res.json();
+      if (!res.ok || !body.ok) {
+        throw new Error(body.detail || body.message || "Befehl abgelehnt");
+      }
+      showToast(`Befehl „${label}“ eingereiht – Pixel holt ihn beim nächsten Takt ab.`, "ok");
+      const linkRes = await fetch("/api/companion/link", { cache: "no-store" });
+      if (linkRes.ok) {
+        const link = await linkRes.json();
+        if (state.report) state.report.companion_link = link;
+        renderCompanionLink(link);
+      }
+    } catch (err) {
+      showToast(err.message || "Fernbefehl konnte nicht eingereiht werden.", "err");
     }
   }
 
@@ -631,6 +805,7 @@
       renderChart();
       renderStorage();
       renderCompanion();
+      renderCompanionLink();
       renderIssues();
       renderLogs();
       if (manual) showToast("");
@@ -784,6 +959,10 @@
     $("btn-sync-deep").addEventListener("click", () => triggerSync("deep"));
     $("btn-notify-test-hero").addEventListener("click", triggerNotifyTest);
     $("btn-notify-test-settings").addEventListener("click", triggerNotifyTest);
+
+    for (const btn of document.querySelectorAll(".cmd-btn")) {
+      btn.addEventListener("click", () => sendCompanionCommand(btn.dataset.cmd));
+    }
 
     document.addEventListener("click", (e) => {
       const menu = $("sync-menu");

@@ -455,3 +455,48 @@ def test_api_dashboard_endpoint_ohne_und_mit_daten(client, tmp_path):
     assert data["storage"]["total_bytes"] == 25769803776
     assert [i["status"] for i in data["issues"]] == ["Blockiert", "Unbestätigt"]
     assert any("[PHASE] Überwachung gestartet." in line for line in data["companion"]["important"])
+
+
+def test_companion_http_link_endpunkte(client):
+    assert client.post("/api/companion/heartbeat", content=b"not-json").status_code == 400
+    assert client.post("/api/companion/command", json={"action": "rm_rf"}).status_code == 400
+
+    cmd_resp = client.post("/api/companion/command", json={"action": "diagnose"})
+    assert cmd_resp.status_code == 200
+    cmd_id = cmd_resp.json()["command"]["id"]
+    assert cmd_resp.json()["command"]["status"] == "pending"
+
+    hb = client.post(
+        "/api/companion/heartbeat",
+        json={
+            "app_version": "1.2.20",
+            "phase": "WAIT_BACKUP",
+            "wifi_ip": "192.168.178.53",
+            "battery_pct": 98,
+            "charging": True,
+            "accessibility_enabled": True,
+            "storage_free_bytes": 12 * 1024**3,
+            "storage_total_bytes": 24 * 1024**3,
+        },
+    )
+    assert hb.status_code == 200
+    body = hb.json()
+    assert body["ok"] is True
+    assert body["commands"] == [{"id": cmd_id, "action": "diagnose"}]
+
+    hb2 = client.post(
+        "/api/companion/heartbeat",
+        json={
+            "app_version": "1.2.20",
+            "phase": "WAIT_BACKUP",
+            "results": [{"id": cmd_id, "ok": True, "message": "Alles ok"}],
+        },
+    )
+    assert hb2.status_code == 200
+    assert hb2.json()["commands"] == []
+
+    summary = client.get("/api/companion/link").json()
+    assert summary["online"] is True
+    assert summary["last_heartbeat"]["wifi_ip"] == "192.168.178.53"
+    assert summary["commands"][0]["status"] == "done"
+    assert summary["commands"][0]["result"] == "Alles ok"
