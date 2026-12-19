@@ -132,13 +132,15 @@ def _save_state(state: dict, path: Path | None = None) -> None:
     tmp.replace(target)
 
 
-def _sanitize_heartbeat(payload: dict, now: datetime) -> dict:
+def _sanitize_heartbeat(payload: dict, now: datetime,
+                        previous: dict | None = None) -> dict:
     body = payload if isinstance(payload, dict) else {}
+    prev = previous if isinstance(previous, dict) else {}
     total = _int(body.get("storage_total_bytes"), minimum=1)
     free = _int(body.get("storage_free_bytes"), minimum=0)
     if free is not None and total is not None and free > total:
         free = total
-    return {
+    fresh = {
         "received_at": now.isoformat(),
         "received_epoch_ms": int(now.timestamp() * 1000),
         "app_version": _text(body.get("app_version")),
@@ -164,6 +166,13 @@ def _sanitize_heartbeat(payload: dict, now: datetime) -> dict:
         "uptime_seconds": _int(body.get("uptime_seconds"), minimum=0, default=0),
         "log_tail": _log_tail(body.get("log_tail")),
     }
+    if prev:
+        for key in fresh:
+            if key in ("received_at", "received_epoch_ms"):
+                continue
+            if key not in body and key in prev:
+                fresh[key] = prev[key]
+    return fresh
 
 
 def _command_age_seconds(command: dict, now: datetime) -> float | None:
@@ -182,7 +191,8 @@ def record_heartbeat(payload: dict, now: datetime | None = None) -> dict:
     body = payload if isinstance(payload, dict) else {}
     with _LOCK:
         state = _load_state()
-        state["last_heartbeat"] = _sanitize_heartbeat(body, current)
+        state["last_heartbeat"] = _sanitize_heartbeat(
+            body, current, previous=state.get("last_heartbeat"))
 
         commands = state["commands"]
         by_id = {str(c.get("id")): c for c in commands if c.get("id")}
