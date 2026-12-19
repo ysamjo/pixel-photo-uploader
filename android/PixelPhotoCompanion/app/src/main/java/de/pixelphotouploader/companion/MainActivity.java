@@ -11,7 +11,9 @@ import android.graphics.Typeface;
 import android.os.Bundle;
 import android.os.Handler;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.TextWatcher;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -36,6 +38,7 @@ public class MainActivity extends Activity {
     private TextView log;
     private EditText folders;
     private EditText controlFolder;
+    private EditText serverUrl;
     private CheckBox safety;
     private Button start;
     private Button pause;
@@ -113,6 +116,27 @@ public class MainActivity extends Activity {
         controlFolder.setPadding(dp(12), dp(10), dp(12), dp(10));
         root.addView(controlFolder, matchWrap());
 
+        TextView serverHint = text("Server-URL für Live-Kanal (leer = aus)", 13, false);
+        serverHint.setTextColor(Color.DKGRAY);
+        serverHint.setPadding(0, dp(12), 0, dp(5));
+        root.addView(serverHint);
+        serverUrl = new EditText(this);
+        serverUrl.setSingleLine(true);
+        serverUrl.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        serverUrl.setText(prefs.getString("serverUrl", ServerLinkPolicy.DEFAULT_SERVER_URL));
+        serverUrl.setTextSize(13);
+        serverUrl.setBackgroundColor(Color.WHITE);
+        serverUrl.setPadding(dp(12), dp(10), dp(12), dp(10));
+        serverUrl.setOnFocusChangeListener((view, hasFocus) -> {
+            if (!hasFocus) saveServerUrl();
+        });
+        serverUrl.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) { saveServerUrl(); }
+        });
+        root.addView(serverUrl, matchWrap());
+
         safety = new CheckBox(this);
         safety.setText("Dieses Pixel dient als Upload-Gerät. Google Fotos darf alle bereits gesicherten lokalen Medien über „Speicherplatz freigeben“ entfernen.");
         safety.setTextSize(14);
@@ -165,15 +189,16 @@ public class MainActivity extends Activity {
         pause.setOnClickListener(v -> pauseMonitoring());
         photos.setOnClickListener(v -> openPhotos());
         reset.setOnClickListener(v -> {
-            // Beide Versuchs-Zähler mit löschen: sonst meldet die Automatik nach dem Zurücksetzen
-            // sofort wieder Fehler, weil die alten Versuche noch in den Prefs stehen.
-            prefs.edit().putString("phase", AppState.PHASE_MONITORING).putString("detail", "Fehler zurückgesetzt.")
-                    .remove("errorRetryAt").remove("stuckSince").putInt("recoveryAttempts", 0)
-                    .putInt("completeStreak", 0).putInt("freeUpRound", 0)
-                    .putInt("nothingToFreeRounds", 0).putLong("nextAttemptAt", 0L).apply();
-            AppState.log(this, "Fehlerzustand manuell zurückgesetzt.");
+            AppState.resetErrorState(this, "Fehlerzustand manuell zurückgesetzt.");
             refresh();
         });
+    }
+
+    private void saveServerUrl() {
+        if (serverUrl == null) return;
+        AppState.prefs(this).edit()
+                .putString("serverUrl", serverUrl.getText().toString().trim())
+                .apply();
     }
 
     private void startMonitoring() {
@@ -201,6 +226,7 @@ public class MainActivity extends Activity {
         AppState.prefs(this).edit()
                 .putString("folders", folderText)
                 .putString("controlFolder", controlText)
+                .putString("serverUrl", serverUrl.getText().toString().trim())
                 .putBoolean("safetyAccepted", true)
                 .putBoolean("enabled", true)
                 .putLong("nextAttemptAt", 0L)
@@ -249,9 +275,14 @@ public class MainActivity extends Activity {
         int refused = AppState.refusedTokens(this).size();
         long updated = prefs.getLong("updatedAt", 0L);
         String updatedText = updated == 0 ? "noch nie" : DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(new Date(updated));
+        long serverSync = prefs.getLong("lastServerSyncAt", 0L);
+        String serverStatus = prefs.getString("lastServerSyncStatus", "");
+        String serverText = serverSync == 0 ? "noch nie"
+                : DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(new Date(serverSync))
+                + (serverStatus.isEmpty() ? "" : " – " + serverStatus);
         counters.setText(String.format(Locale.GERMANY,
-                "Stabile Dateien in überwachten Ordnern: %,d\nGröße: %.2f GiB\nSeit Installation lokal freigegeben: %,d\nAbgelehnt und an den Server übergeben: %,d\nLetzte Aktualisierung: %s",
-                visible, bytes / 1073741824.0, completed, refused, updatedText));
+                "Stabile Dateien in überwachten Ordnern: %,d\nGröße: %.2f GiB\nSeit Installation lokal freigegeben: %,d\nAbgelehnt und an den Server übergeben: %,d\nLetzte Aktualisierung: %s\nLetzter Server-Kontakt: %s",
+                visible, bytes / 1073741824.0, completed, refused, updatedText, serverText));
         log.setText(AppState.readLogTail(this, 80));
         start.setEnabled(!enabled || !running);
         pause.setEnabled(enabled || running);
