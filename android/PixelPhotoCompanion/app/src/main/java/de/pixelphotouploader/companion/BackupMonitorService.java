@@ -82,6 +82,14 @@ public class BackupMonitorService extends Service {
     };
 
     private void tick() {
+        try {
+            tickScan();
+        } finally {
+            ServerLinkClient.triggerIfDue(this, 30_000L);
+        }
+    }
+
+    private void tickScan() {
         SharedPreferences prefs = AppState.prefs(this);
         if (!prefs.getBoolean("enabled", false)) { stopSelf(); return; }
         if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
