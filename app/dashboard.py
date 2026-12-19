@@ -13,6 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import completed_path
+from .companion_link import companion_link_summary, latest_http_storage
 from .night_report import RECEIPT_REASON
 from .store import load_blocked, load_unverified
 
@@ -62,13 +63,8 @@ def _read_companion_text(control_root) -> str:
         return ""
 
 
-def latest_pixel_storage(control_root, now: datetime | float | None = None) -> dict | None:
-    """Letzte gueltige [SPEICHER]-Messung aus dem Companion-Log.
-
-    Der Zeitstempel der App ist Berliner Lokalzeit; gespeichert wird UTC,
-    nie in die Zukunft (Geraeteuhr darf vorlaufen, wie in alerts.py).
-    """
-    current = _now_dt(now)
+def _latest_log_storage(current: datetime, control_root) -> dict | None:
+    """Letzte gueltige [SPEICHER]-Messung aus dem Companion-Log."""
     found: tuple[int, int, datetime] | None = None
     for raw in _read_companion_text(control_root).splitlines():
         match = _STORAGE_RE.match(raw)
@@ -99,6 +95,26 @@ def latest_pixel_storage(control_root, now: datetime | float | None = None) -> d
         "observed_epoch_ms": int(observed.timestamp() * 1000),
         "stale": age > STORAGE_STALE_SECONDS,
     }
+
+
+def latest_pixel_storage(control_root, now: datetime | float | None = None) -> dict | None:
+    """Neueste gueltige Speichermessung aus Log oder HTTP-Heartbeat.
+
+    Der Zeitstempel der App ist Berliner Lokalzeit; gespeichert wird UTC,
+    nie in die Zukunft (Geraeteuhr darf vorlaufen, wie in alerts.py).
+    Ohne HTTP-Heartbeat bleibt allein das Companion-Log die Quelle.
+    """
+    current = _now_dt(now)
+    log_value = _latest_log_storage(current, control_root)
+    http_value = latest_http_storage(now=current)
+    if log_value is None:
+        return http_value
+    if http_value is None:
+        return log_value
+    if int(http_value.get("observed_epoch_ms") or 0) > int(
+            log_value.get("observed_epoch_ms") or 0):
+        return http_value
+    return log_value
 
 
 def daily_verified_uploads(days: int = 30, path: Path | None = None,
@@ -258,4 +274,5 @@ def dashboard_report(cfg: dict, now: datetime | float | None = None) -> dict:
         "storage": latest_pixel_storage(cfg.get("ControlRoot"), now=current),
         "issues": problem_files(),
         "companion": companion_report(cfg.get("ControlRoot")),
+        "companion_link": companion_link_summary(now=current),
     }

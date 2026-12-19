@@ -22,6 +22,7 @@ from . import (DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOURS,
                MAX_ALERT_REPEAT_HOURS, MAX_ALERT_STALL_HOURS,
                MAX_BATCH_GIB, MIN_ALERT_REPEAT_HOURS, MIN_ALERT_STALL_HOURS,
                MIN_BATCH_GIB, alert_state_path, completed_path, state_root)
+from .companion_link import latest_http_seen
 from .util import batch_capacity_bytes, clamp, write_log
 
 ALERT_KINDS = ("pixel_offline", "watchdog_alert", "upload_stall",
@@ -369,6 +370,11 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
 
     if wd_state in ("offline", "stale"):
         logged = _companion_mtime(cfg)
+        # Ein HTTP-Heartbeat ist ein ebenso echtes Lebenszeichen wie eine Zeile im
+        # Companion-Log: haengt Resilio oder ADB, darf das Pixel nicht als weg gelten.
+        seen = latest_http_seen(now=now)
+        if seen and (logged is None or seen > logged):
+            logged = seen
         if logged and logged > now:
             logged = now
         if logged and (now - logged).total_seconds() / 3600 < stall_h:
