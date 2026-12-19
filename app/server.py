@@ -554,15 +554,18 @@ def create_app() -> "FastAPI":
 
     @app.post("/api/companion/heartbeat")
     async def api_companion_heartbeat(request: "Request"):
+        import asyncio
         from .companion_link import record_heartbeat
         raw = await request.body()
+        if len(raw) > 65536:
+            raise HTTPException(status_code=413, detail="Payload zu groß")
         try:
             payload = json.loads(raw.decode("utf-8")) if raw else {}
         except (UnicodeDecodeError, ValueError):
             raise HTTPException(status_code=400, detail="Ungültiges JSON")
         if not isinstance(payload, dict):
             raise HTTPException(status_code=400, detail="JSON-Objekt erwartet")
-        reply = record_heartbeat(payload)
+        reply = await asyncio.to_thread(record_heartbeat, payload)
         reply["server_version"] = APP_VERSION
         return reply
 
@@ -573,21 +576,21 @@ def create_app() -> "FastAPI":
 
     @app.post("/api/companion/command")
     async def api_companion_command(request: "Request"):
+        import asyncio
         from .companion_link import enqueue_command
-        raw = await request.body()
-        action = ""
         content_type = request.headers.get("content-type", "").lower()
-        if "application/json" in content_type:
-            try:
-                body = json.loads(raw.decode("utf-8")) if raw else {}
-            except (UnicodeDecodeError, ValueError):
-                raise HTTPException(status_code=400, detail="Ungültiges JSON")
-            if isinstance(body, dict):
-                action = str(body.get("action", "")).strip()
-        else:
-            action = str(_form(raw).get("action", "")).strip()
+        if "application/json" not in content_type:
+            raise HTTPException(status_code=415, detail="JSON erforderlich")
+        raw = await request.body()
+        if len(raw) > 4096:
+            raise HTTPException(status_code=413, detail="Payload zu groß")
         try:
-            cmd = enqueue_command(action)
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except (UnicodeDecodeError, ValueError):
+            raise HTTPException(status_code=400, detail="Ungültiges JSON")
+        action = str(body.get("action", "")).strip() if isinstance(body, dict) else ""
+        try:
+            cmd = await asyncio.to_thread(enqueue_command, action)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         return {"ok": True, "command": cmd}

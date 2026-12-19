@@ -44,19 +44,14 @@ final class ServerLinkPolicy {
         else if (lower.startsWith("https://")) schemeEnd = 8;
         else return "";
         String rest = value.substring(schemeEnd);
+        if (rest.indexOf('?') >= 0 || rest.indexOf('#') >= 0) return "";
         while (rest.endsWith("/")) rest = rest.substring(0, rest.length() - 1);
         if (rest.isEmpty()) return "";
 
-        int authorityEnd = rest.length();
-        for (int i = 0; i < rest.length(); i++) {
-            char c = rest.charAt(i);
-            if (c == '/' || c == '?' || c == '#') { authorityEnd = i; break; }
-        }
-        String authority = rest.substring(0, authorityEnd);
-        if (authority.isEmpty()) return "";
-        int at = authority.lastIndexOf('@');
-        String hostPort = at >= 0 ? authority.substring(at + 1) : authority;
-        if (hostPort.isEmpty()) return "";
+        int authorityEnd = rest.indexOf('/');
+        String authority = authorityEnd >= 0 ? rest.substring(0, authorityEnd) : rest;
+        if (authority.isEmpty() || authority.indexOf('@') >= 0) return "";
+        String hostPort = authority;
 
         String host;
         String port = "";
@@ -157,6 +152,7 @@ final class ServerLinkPolicy {
         Object value = ((Map<?, ?>) root).get("commands");
         if (!(value instanceof List)) return commands;
         for (Object item : (List<?>) value) {
+            if (commands.size() >= 10) break;
             if (!(item instanceof Map)) continue;
             Map<?, ?> entry = (Map<?, ?>) item;
             Object idValue = entry.get("id");

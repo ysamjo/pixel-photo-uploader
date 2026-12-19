@@ -459,6 +459,8 @@ def test_api_dashboard_endpoint_ohne_und_mit_daten(client, tmp_path):
 
 def test_companion_http_link_endpunkte(client):
     assert client.post("/api/companion/heartbeat", content=b"not-json").status_code == 400
+    assert client.post("/api/companion/heartbeat", content=b"x" * 70000).status_code == 413
+    assert client.post("/api/companion/command", data={"action": "diagnose"}).status_code == 415
     assert client.post("/api/companion/command", json={"action": "rm_rf"}).status_code == 400
 
     cmd_resp = client.post("/api/companion/command", json={"action": "diagnose"})

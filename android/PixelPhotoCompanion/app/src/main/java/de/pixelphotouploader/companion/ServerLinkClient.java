@@ -68,10 +68,12 @@ final class ServerLinkClient {
         if (!QUEUED.compareAndSet(false, true)) return;
         try {
             EXECUTOR.execute(() -> {
-                QUEUED.set(false);
                 try {
                     syncNow(app);
-                } catch (Throwable ignored) { }
+                } catch (Throwable ignored) {
+                } finally {
+                    QUEUED.set(false);
+                }
             });
         } catch (Throwable ignored) {
             QUEUED.set(false);

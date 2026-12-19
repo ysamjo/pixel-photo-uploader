@@ -22,8 +22,6 @@ public class ServerLinkPolicyTest {
                 ServerLinkPolicy.normalizeBaseUrl(ServerLinkPolicy.DEFAULT_SERVER_URL));
         assertEquals("https://[::1]:8443",
                 ServerLinkPolicy.normalizeBaseUrl("https://[::1]:8443/"));
-        assertEquals("http://user@host:8088",
-                ServerLinkPolicy.normalizeBaseUrl("http://user@host:8088/"));
     }
 
     @Test
@@ -44,6 +42,9 @@ public class ServerLinkPolicyTest {
         assertEquals("", ServerLinkPolicy.normalizeBaseUrl("http://host:70000"));
         assertEquals("", ServerLinkPolicy.normalizeBaseUrl("http://host:0"));
         assertEquals("", ServerLinkPolicy.normalizeBaseUrl("http://host\n/x"));
+        assertEquals("", ServerLinkPolicy.normalizeBaseUrl("http://user@host:8088/"));
+        assertEquals("", ServerLinkPolicy.normalizeBaseUrl("http://host:8088?foo=1"));
+        assertEquals("", ServerLinkPolicy.normalizeBaseUrl("http://host:8088#frag"));
     }
 
     @Test

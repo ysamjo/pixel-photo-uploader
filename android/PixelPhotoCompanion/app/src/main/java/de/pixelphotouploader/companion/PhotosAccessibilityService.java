@@ -1036,12 +1036,18 @@ public class PhotosAccessibilityService extends AccessibilityService {
         if (service == null) return "Bedienungshilfe: keine aktive Instanz verbunden.";
         try {
             String windowPackage = "";
+            AccessibilityNodeInfo root = null;
             try {
-                AccessibilityNodeInfo root = service.getRootInActiveWindow();
+                root = service.getRootInActiveWindow();
                 if (root != null && root.getPackageName() != null) {
                     windowPackage = root.getPackageName().toString();
                 }
-            } catch (Throwable ignored) { }
+            } catch (Throwable ignored) {
+            } finally {
+                if (root != null) {
+                    try { root.recycle(); } catch (Throwable ignored) { }
+                }
+            }
             if (windowPackage.isEmpty()) windowPackage = lastWindowPackage;
             return "Bedienungshilfe: Instanz verbunden, Fenster: "
                     + (windowPackage.isEmpty() ? "unbekannt" : windowPackage);

@@ -433,8 +433,9 @@
       miniWrap.hidden = true;
     }
 
-    // Full cards in logs view (prefer fresher HTTP log tail if companion_link is online)
-    const linkHb = state.report && state.report.companion_link && state.report.companion_link.last_heartbeat;
+    // Full cards in logs view (prefer fresher HTTP log tail only when companion_link is online)
+    const linkObj = state.report && state.report.companion_link;
+    const linkHb = linkObj && linkObj.online ? linkObj.last_heartbeat : null;
     const httpTail = linkHb && Array.isArray(linkHb.log_tail) && linkHb.log_tail.length ? linkHb.log_tail : [];
     const shownRecent = httpTail.length ? httpTail : recent;
     const grid = $("companion-logs-grid");
@@ -540,7 +541,7 @@
     }
 
     const hasPending = cmds.some((c) => c.status === "pending" || c.status === "dispatched");
-    if (hasPending) startCmdPolling();
+    if (hasPending) startCmdPolling(false);
     else stopCmdPolling();
   }
 
@@ -551,8 +552,10 @@
     }
   }
 
-  function startCmdPolling() {
-    cmdPollStopAt = Date.now() + 120000;
+  function startCmdPolling(resetDeadline = false) {
+    if (resetDeadline || !cmdPollTimer) {
+      cmdPollStopAt = Date.now() + 120000;
+    }
     if (cmdPollTimer) return;
     cmdPollTimer = setInterval(async () => {
       if (Date.now() > cmdPollStopAt) {
@@ -599,6 +602,7 @@
       if (linkRes.ok) {
         const link = await linkRes.json();
         if (state.report) state.report.companion_link = link;
+        startCmdPolling(true);
         renderCompanionLink(link);
       }
     } catch (err) {
