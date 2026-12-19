@@ -873,6 +873,90 @@ h3 {
 }
 
 /* Search & Issues */
+.live-link-card {
+  margin-top: 18px;
+}
+
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 12px 16px;
+  margin: 16px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.tele-item dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.tele-item dd {
+  margin: 3px 0 0;
+  font-size: 14px;
+  font-weight: 640;
+  overflow-wrap: anywhere;
+}
+
+.cmd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.cmd-history {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.cmd-row {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: 10px 12px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  align-items: baseline;
+}
+
+.cmd-row:first-child {
+  border-top: 0;
+}
+
+.cmd-status {
+  font-size: 11.5px;
+  font-weight: 650;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.cmd-status[data-status="done"] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.cmd-status[data-status="pending"],
+.cmd-status[data-status="dispatched"] {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+}
+
+.cmd-status[data-status="error"],
+.cmd-status[data-status="expired"] {
+  background: var(--warn-bg);
+  color: var(--err-text);
+}
+
+.cmd-result {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .issues-card {
   margin-top: 18px;
 }
@@ -1108,12 +1192,24 @@ h3 {
   .kpi-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .telemetry-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
   .two-col {
     grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 720px) {
+  .telemetry-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .cmd-row {
+    grid-template-columns: 1fr auto;
+  }
+  .cmd-result {
+    grid-column: 1 / -1;
+  }
   .topbar {
     flex-wrap: wrap;
     padding-top: 10px;

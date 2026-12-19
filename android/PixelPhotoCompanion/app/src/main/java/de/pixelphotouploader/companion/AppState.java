@@ -58,6 +58,26 @@ final class AppState {
         edit.apply();
         // Feste Kennung am Zeilenanfang, damit die Web-UI Fehler und Phasenwechsel filtern kann.
         log(context, (PHASE_ERROR.equals(phase) ? "[FEHLER] " : "[PHASE] ") + detail);
+        try {
+            ServerLinkClient.triggerAsync(context);
+        } catch (Throwable ignored) { }
+    }
+
+    static void resetErrorState(Context context, String logMessage) {
+        prefs(context).edit()
+                .putString("phase", PHASE_MONITORING)
+                .putString("detail", "Fehler zurückgesetzt.")
+                .remove("errorRetryAt")
+                .remove("stuckSince")
+                .putInt("recoveryAttempts", 0)
+                .putInt("completeStreak", 0)
+                .putInt("freeUpRound", 0)
+                .putInt("nothingToFreeRounds", 0)
+                .putLong("nextAttemptAt", 0L)
+                .apply();
+        String message = logMessage == null || logMessage.trim().isEmpty()
+                ? "Fehlerzustand manuell zurückgesetzt." : logMessage;
+        log(context, message);
     }
 
     // Absage-Marken: Sagt Google Fotos „Nichts freizugeben“, darf die Automatik dieselben

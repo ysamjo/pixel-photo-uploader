@@ -455,6 +455,34 @@ def test_frisches_companion_log_verhindert_pixel_offline_fehlalarm(env):
     assert later["active"] == []
 
 
+def test_frischer_http_heartbeat_verhindert_pixel_offline_alarm(env):
+    """Auch ohne Companion-Log belegt ein HTTP-Heartbeat, dass das Pixel lebt."""
+    from app.companion_link import record_heartbeat
+
+    records = []
+    _watchdog(env, "offline")
+    record_heartbeat({"phase": "Sicherung läuft"}, now=env.now - timedelta(minutes=2))
+
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
+    assert result["sent"] == []
+    assert result["active"] == []
+    assert records == []
+
+
+def test_veralteter_http_heartbeat_alarmiert_weiter(env):
+    """Ein Heartbeat aelter als die Stillstandsfrist ersetzt kein Lebenszeichen."""
+    from app.companion_link import record_heartbeat
+
+    records = []
+    _watchdog(env, "offline")
+    record_heartbeat({"phase": "Sicherung läuft"},
+                     now=env.now - timedelta(hours=10))
+
+    result = evaluate_and_notify(env.cfg, now=env.now, urlopen=_urlopen(records))
+    assert "pixel_offline" in result["sent"]
+    assert "nicht messen (ADB)" in _text(records[0])
+
+
 def test_katalog_offene_datei_loest_upload_stall_aus(env):
     """Auch ohne staged/due meldet eine wartende stabile Katalogdatei Stillstand."""
     from app import catalog_path

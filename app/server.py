@@ -548,8 +548,52 @@ def create_app() -> "FastAPI":
         except (FileNotFoundError, ValueError) as exc:
             return {"configured": False, "hint": str(exc),
                     "days": {}, "days_count": {}, "storage": None,
-                    "issues": [], "companion": {"recent": [], "important": []}}
+                    "issues": [], "companion": {"recent": [], "important": []},
+                    "companion_link": None}
         return dashboard_report(cfg)
+
+    @app.post("/api/companion/heartbeat")
+    async def api_companion_heartbeat(request: "Request"):
+        import asyncio
+        from .companion_link import record_heartbeat
+        raw = await request.body()
+        if len(raw) > 65536:
+            raise HTTPException(status_code=413, detail="Payload zu groß")
+        try:
+            payload = json.loads(raw.decode("utf-8")) if raw else {}
+        except (UnicodeDecodeError, ValueError):
+            raise HTTPException(status_code=400, detail="Ungültiges JSON")
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="JSON-Objekt erwartet")
+        reply = await asyncio.to_thread(record_heartbeat, payload)
+        reply["server_version"] = APP_VERSION
+        return reply
+
+    @app.get("/api/companion/link")
+    def api_companion_link() -> dict:
+        from .companion_link import companion_link_summary
+        return companion_link_summary()
+
+    @app.post("/api/companion/command")
+    async def api_companion_command(request: "Request"):
+        import asyncio
+        from .companion_link import enqueue_command
+        content_type = request.headers.get("content-type", "").lower()
+        if "application/json" not in content_type:
+            raise HTTPException(status_code=415, detail="JSON erforderlich")
+        raw = await request.body()
+        if len(raw) > 4096:
+            raise HTTPException(status_code=413, detail="Payload zu groß")
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except (UnicodeDecodeError, ValueError):
+            raise HTTPException(status_code=400, detail="Ungültiges JSON")
+        action = str(body.get("action", "")).strip() if isinstance(body, dict) else ""
+        try:
+            cmd = await asyncio.to_thread(enqueue_command, action)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        return {"ok": True, "command": cmd}
 
     @app.get("/api/photos-watchdog")
     def api_watchdog() -> dict:

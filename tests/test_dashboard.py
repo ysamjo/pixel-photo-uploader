@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from app import blocked_path, completed_path, unverified_path
+from app.companion_link import record_heartbeat
 from app.dashboard import (STORAGE_STALE_SECONDS, daily_verified_uploads,
                            dashboard_report, latest_pixel_storage, problem_files)
 from app.night_report import ASSUMED_PREFIX, DUPLICATE_REASON, RECEIPT_REASON
@@ -80,6 +81,41 @@ def test_latest_pixel_storage_ignoriert_ungueltig_und_nimmt_letzten_gueltigen(en
     assert result["observed_at"] == valid.isoformat()
 
 
+def test_http_speicher_ueberstimmt_aelteres_log(env):
+    # Log meldet 1 GiB frei, der HTTP-Heartbeat ist neuer und meldet 3 GiB.
+    http_moment = NOW - timedelta(minutes=2)
+    _write_log(env, [_storage_line(NOW - timedelta(minutes=20), 1 * GIB, 64 * GIB)])
+    record_heartbeat({"storage_free_bytes": 3 * GIB,
+                      "storage_total_bytes": 64 * GIB}, now=http_moment)
+
+    assert latest_pixel_storage(env.control, now=NOW) == {
+        "free_bytes": 3 * GIB,
+        "total_bytes": 64 * GIB,
+        "observed_at": http_moment.isoformat(),
+        "observed_epoch_ms": int(http_moment.timestamp() * 1000),
+        "stale": False,
+    }
+
+    # Ein aelterer Heartbeat darf die frischere Log-Messung nicht verdraengen.
+    record_heartbeat({"storage_free_bytes": 2 * GIB,
+                      "storage_total_bytes": 64 * GIB},
+                     now=NOW - timedelta(minutes=40))
+    assert latest_pixel_storage(env.control, now=NOW)["free_bytes"] == 1 * GIB
+
+    # Ohne Log bleibt der HTTP-Wert alleinige Quelle.
+    (env.control / "companion-log.txt").unlink()
+    assert latest_pixel_storage(env.control, now=NOW)["free_bytes"] == (
+        2 * GIB)
+
+
+def test_http_heartbeat_ohne_log_liefert_speicher(env):
+    assert latest_pixel_storage(env.control, now=NOW) is None
+    moment = NOW - timedelta(minutes=1)
+    record_heartbeat({"storage_free_bytes": 4 * GIB,
+                      "storage_total_bytes": 8 * GIB}, now=moment)
+    assert latest_pixel_storage(env.control, now=NOW)["free_bytes"] == 4 * GIB
+
+
 def test_daily_verified_uploads_zaehlt_nur_echte_belege(env):
     boundary = datetime(2026, 12, 17, 23, 30, tzinfo=timezone.utc)  # 00:30 Berlin
     rows = [
@@ -152,7 +188,12 @@ def test_dashboard_report_struktur_und_companion_filter(env):
                     "[FEHLER] Google Fotos ist nicht installiert."),
     ])
     report = dashboard_report({"ControlRoot": str(env.control)}, now=NOW)
-    assert set(report) == {"days", "days_count", "storage", "issues", "companion"}
+    assert set(report) == {"days", "days_count", "storage", "issues",
+                           "companion", "companion_link"}
+    link = report["companion_link"]
+    assert link["online"] is False and link["last_heartbeat"] is None
+    assert link["commands"] == []
+    assert "diagnose" in link["allowed_commands"]
     assert report["storage"]["free_bytes"] == 1 * GIB
     assert report["issues"] == []
     assert len(report["days"]) == 30 and sum(report["days_count"].values()) == 0

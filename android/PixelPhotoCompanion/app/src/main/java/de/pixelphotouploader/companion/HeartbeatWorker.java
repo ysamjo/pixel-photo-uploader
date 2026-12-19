@@ -40,20 +40,14 @@ public class HeartbeatWorker extends Worker {
             if (decision == HeartbeatPolicy.Decision.RESTART_MONITOR) {
                 BackupMonitorService.start(context);
             }
-            long freeBytes = -1L;
-            long totalBytes = -1L;
-            try {
-                StatFs stat = new StatFs(storageProbePath(context).getAbsolutePath());
-                freeBytes = stat.getAvailableBytes();
-                totalBytes = stat.getTotalBytes();
-            } catch (Throwable ignored) {
-                // Eine gescheiterte Speichermessung darf das Lebenszeichen
-                // niemals verhindern: dann eben ohne Speicher-Tag.
-                freeBytes = -1L;
-                totalBytes = -1L;
-            }
+            long[] storage = measureStorage(context);
+            long freeBytes = storage[0];
+            long totalBytes = storage[1];
             String message = HeartbeatPolicy.messageWithStorage(decision, freeBytes, totalBytes);
             if (message != null) AppState.logHeartbeat(context, message);
+            try {
+                ServerLinkClient.syncNow(context);
+            } catch (Throwable ignored) { }
             return Result.success();
         } catch (Throwable error) {
             // Auch ein gescheiterter Weckruf muss sichtbar werden. Kein Retry
@@ -67,6 +61,27 @@ public class HeartbeatWorker extends Worker {
             } catch (Throwable ignored) { }
             return Result.failure();
         }
+    }
+
+    /**
+     * Misst freien und gesamten Speicher am Staging-Ort. Liefert
+     * {@code {-1L, -1L}}, wenn die Messung scheitert, damit weder das
+     * Lebenszeichen noch der HTTP-Kanal daran haengen bleiben.
+     */
+    static long[] measureStorage(Context context) {
+        long freeBytes = -1L;
+        long totalBytes = -1L;
+        try {
+            StatFs stat = new StatFs(storageProbePath(context).getAbsolutePath());
+            freeBytes = stat.getAvailableBytes();
+            totalBytes = stat.getTotalBytes();
+        } catch (Throwable ignored) {
+            // Eine gescheiterte Speichermessung darf das Lebenszeichen
+            // niemals verhindern: dann eben ohne Speicher-Tag.
+            freeBytes = -1L;
+            totalBytes = -1L;
+        }
+        return new long[]{freeBytes, totalBytes};
     }
 
     /**

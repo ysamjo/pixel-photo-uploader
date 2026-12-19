@@ -78,6 +78,8 @@ public class PhotosAccessibilityService extends AccessibilityService {
             "unlimited storage", "unbegrenzter speicherplatz",
             "photos settings", "fotos-einstellungen"
     };
+    private static volatile PhotosAccessibilityService activeInstance;
+    private static volatile String lastWindowPackage = "";
     private final Handler handler = new Handler(Looper.getMainLooper());
     private long lastActionAt = 0L;
     private long lastInspectAt = 0L;
@@ -147,6 +149,7 @@ public class PhotosAccessibilityService extends AccessibilityService {
 
     @Override protected void onServiceConnected() {
         super.onServiceConnected();
+        activeInstance = this;
         accessibilityProblemPending = false;
         lastAccessibilityProblem = "";
         AppState.log(this, "[BEDIENUNGSHILFE] Bedienungshilfe verbunden.");
@@ -159,6 +162,9 @@ public class PhotosAccessibilityService extends AccessibilityService {
 
     @Override public void onAccessibilityEvent(AccessibilityEvent event) {
         if (event == null || event.getPackageName() == null) return;
+        try {
+            lastWindowPackage = event.getPackageName().toString();
+        } catch (Throwable ignored) { }
         if (!PHOTOS_PACKAGE.contentEquals(event.getPackageName())) return;
         // Während der Sicherung feuert Fotos Ereignis-Bursts (Fortschritt); der 5-s-Poll
         // reicht dort völlig (Streak braucht 45 s Abstand). Jeder Event-Scan kostet einen
@@ -190,6 +196,11 @@ public class PhotosAccessibilityService extends AccessibilityService {
         if (System.currentTimeMillis() < prefs.getLong("nextAttemptAt", 0L)) return;
 
         AccessibilityNodeInfo root = getRootInActiveWindow();
+        if (root != null && root.getPackageName() != null) {
+            try {
+                lastWindowPackage = root.getPackageName().toString();
+            } catch (Throwable ignored) { }
+        }
         if (root == null || (!photosVisible(root) && !systemDialog(root))) {
             // Nur bei leerem oder fremdem Fenster wird Google Fotos vorgeholt. Systemdialoge
             // (Berechtigung, „Zulassen“) liegen über dem Fotos-Fenster und enthalten Klickbares —
@@ -999,7 +1010,57 @@ public class PhotosAccessibilityService extends AccessibilityService {
         AppState.log(this, "[BEDIENUNGSHILFE] Bedienungshilfe wurde unterbrochen (onInterrupt).");
     }
 
+    static boolean requestRemoteRestart(String reason) {
+        final PhotosAccessibilityService service = activeInstance;
+        if (service == null) return false;
+        try {
+            final String text = reason == null || reason.trim().isEmpty()
+                    ? "Neustart per Fernbefehl" : reason.trim();
+            return service.handler.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        service.restartPhotos(text);
+                    } catch (Throwable error) {
+                        AppState.log(service,
+                                "[WÄCHTER] Fernneustart fehlgeschlagen: " + error.getMessage());
+                    }
+                }
+            });
+        } catch (Throwable error) {
+            return false;
+        }
+    }
+
+    static String captureDiagnosticsSummary() {
+        final PhotosAccessibilityService service = activeInstance;
+        if (service == null) return "Bedienungshilfe: keine aktive Instanz verbunden.";
+        try {
+            String windowPackage = "";
+            AccessibilityNodeInfo root = null;
+            try {
+                root = service.getRootInActiveWindow();
+                if (root != null && root.getPackageName() != null) {
+                    windowPackage = root.getPackageName().toString();
+                }
+            } catch (Throwable ignored) {
+            } finally {
+                if (root != null) {
+                    try { root.recycle(); } catch (Throwable ignored) { }
+                }
+            }
+            if (windowPackage.isEmpty()) windowPackage = lastWindowPackage;
+            return "Bedienungshilfe: Instanz verbunden, Fenster: "
+                    + (windowPackage.isEmpty() ? "unbekannt" : windowPackage);
+        } catch (Throwable error) {
+            return "Bedienungshilfe: Diagnose nicht verfügbar (" + error.getMessage() + ").";
+        }
+    }
+
     @Override public void onDestroy() {
+        if (activeInstance == this) {
+            activeInstance = null;
+            lastWindowPackage = "";
+        }
         try {
             AppState.log(this, "[BEDIENUNGSHILFE] Bedienungshilfe beendet (onDestroy).");
         } catch (Throwable ignored) { }
