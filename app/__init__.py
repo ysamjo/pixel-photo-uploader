@@ -76,3 +76,8 @@ def log_path() -> Path:
 
 def alert_state_path() -> Path:
     return state_root() / "alert-state.json"
+
+
+def companion_link_path() -> Path:
+    """Zustand der HTTP-Anbindung des Companions (Lebenszeichen + Befehle)."""
+    return state_root() / "companion-link.json"
