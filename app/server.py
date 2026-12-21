@@ -78,6 +78,11 @@ def overview(cfg: dict) -> dict:
         # Token niemals im Klartext ueber /api/status oder HTML-Formular ausliefern.
         "NotifyToken": "",
         "NotifyTokenSet": bool(str(cfg.get("NotifyToken", "") or "").strip()),
+        "VintedGateUrl": str(cfg.get("VintedGateUrl", "") or ""),
+        # Gate-Token niemals im Klartext ausliefern.
+        "VintedGateToken": "",
+        "VintedGateTokenSet": bool(str(cfg.get("VintedGateToken", "") or "").strip()),
+        "VintedRoot": str(cfg.get("VintedRoot", "/data/vinted") or "/data/vinted"),
         "AlertStallHours": f"{_alert_hours(cfg, 'AlertStallHours', DEFAULT_ALERT_STALL_HOURS, MIN_ALERT_STALL_HOURS, MAX_ALERT_STALL_HOURS):g}",
         "AlertRepeatHours": f"{_alert_hours(cfg, 'AlertRepeatHours', DEFAULT_ALERT_REPEAT_HOURS, MIN_ALERT_REPEAT_HOURS, MAX_ALERT_REPEAT_HOURS):g}",
     }
@@ -204,6 +209,9 @@ SETUP_FIELDS = (
     ("BackupTimeoutHours", "Abbruch nach Stunden ohne Rueckbeleg (1 bis 720)", False),
     ("NotifyUrl", "Benachrichtigungs-URL (leer = aus; ntfy, Telegram oder Webhook)", False),
     ("NotifyToken", "Zugriffstoken fuer Benachrichtigungen (optional)", False),
+    ("VintedGateUrl", "Vinted-Gate-URL (leer = aus; z. B. http://192.168.178.162:8090)", False),
+    ("VintedGateToken", "Token fuer das Vinted-Gate (optional)", False),
+    ("VintedRoot", "Vinted-Ordner (Bind-Mount fuer _eingang/_warteschlange)", False),
     ("AlertStallHours", "Stillstand melden nach Stunden (1 bis 168)", False),
     ("AlertRepeatHours", "Erinnerung alle Stunden (0 = keine Wiederholung)", False),
 )
@@ -215,6 +223,7 @@ SETUP_DEFAULTS = {
     "DeepRescanDays": "7", "BackupTimeoutHours": "24",
     "NotifyUrl": "", "NotifyToken": "", "AlertStallHours": "6",
     "AlertRepeatHours": "24",
+    "VintedGateUrl": "", "VintedGateToken": "", "VintedRoot": "/data/vinted",
 }
 
 def _alert_banner(info: dict) -> str:
@@ -314,12 +323,14 @@ def render_page(info: dict, log_lines=(), message: str = "",
     typed = dict(saved)
     typed.update({str(k): str(v) for k, v in (values or {}).items()})
     token_set = bool((info.get("setup") or {}).get("NotifyTokenSet"))
+    vinted_token_set = bool((info.get("setup") or {}).get("VintedGateTokenSet"))
     field_parts = []
     for name, label, required in SETUP_FIELDS:
         req = " required" if required else ""
-        if name == "NotifyToken":
+        if name in ("NotifyToken", "VintedGateToken"):
+            is_set = token_set if name == "NotifyToken" else vinted_token_set
             placeholder = (" placeholder=\"Gespeichert (leer lassen zum Beibehalten)\""
-                           if token_set else "")
+                           if is_set else "")
             field_parts.append(
                 f"<label>{_esc(label)}</label>"
                 f"<input type=\"password\" name=\"{name}\" value=\"\""

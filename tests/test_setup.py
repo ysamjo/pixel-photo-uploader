@@ -134,3 +134,29 @@ def test_setup_erhaelt_nicht_sichtbare_config_werte(tmp_path, monkeypatch):
     assert saved["KeepAwake"] is False
     assert saved["RequireUnlocked"] is False
     assert saved["RemoteRoot"] == "/custom/photos"
+
+
+def test_vinted_gate_url_wird_geprueft_und_token_bleibt(tmp_path, monkeypatch):
+    monkeypatch.setenv("PPU_STATE_DIR", str(tmp_path / "state"))
+    bad = apply_setup(_values(tmp_path, VintedGateUrl="ftp://192.168.178.162:8090"))
+    assert not bad["ok"]
+    assert any("VintedGateUrl" in e for e in bad["errors"])
+
+    ok = apply_setup(_values(tmp_path, VintedGateUrl="http://192.168.178.162:9090/",
+                             VintedGateToken="geheim", VintedRoot=str(tmp_path / "vinted")))
+    assert ok["ok"], ok["errors"]
+    cfg = load_config()
+    assert cfg["VintedGateUrl"] == "http://192.168.178.162:9090/"
+    assert cfg["VintedGateToken"] == "geheim"
+    assert cfg["VintedRoot"] == str(tmp_path / "vinted")
+
+    # Leeres Token-Feld behaelt das gespeicherte Token, solange die URL bleibt.
+    again = apply_setup(_values(tmp_path, VintedGateUrl="http://192.168.178.162:9090/"))
+    assert again["ok"], again["errors"]
+    assert load_config()["VintedGateToken"] == "geheim"
+
+    # URL leeren schaltet das Gate ab und entfernt das Token.
+    off = apply_setup(_values(tmp_path))
+    assert off["ok"], off["errors"]
+    assert load_config()["VintedGateUrl"] == ""
+    assert load_config()["VintedGateToken"] == ""

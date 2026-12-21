@@ -32,7 +32,14 @@
     "NotifyToken",
     "AlertStallHours",
     "AlertRepeatHours",
+    "VintedGateUrl",
+    "VintedGateToken",
+    "VintedRoot",
   ];
+  const SECRET_SETUP_FIELDS = {
+    NotifyToken: "NotifyTokenSet",
+    VintedGateToken: "VintedGateTokenSet",
+  };
   const SERVER_LOG_RE = /^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2}:\d{2})\s+\[([A-Z]+)\]\s*(.*)$/;
   const THEME_KEY = "ppu-color-scheme";
   const CMD_STATUS_LABELS = {
@@ -737,9 +744,9 @@
     for (const name of SETUP_FIELD_NAMES) {
       const input = $(`f-${name}`);
       if (!input) continue;
-      if (name === "NotifyToken") {
+      if (SECRET_SETUP_FIELDS[name]) {
         input.value = "";
-        input.placeholder = setup.NotifyTokenSet
+        input.placeholder = setup[SECRET_SETUP_FIELDS[name]]
           ? "Gespeichert (leer lassen zum Beibehalten)"
           : "";
       } else if (setup[name] !== undefined) {

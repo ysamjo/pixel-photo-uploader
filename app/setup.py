@@ -38,24 +38,28 @@ def _number(values: dict, name: str, default: float, errors: list[str]) -> float
         return float(default)
 
 
-def _notify_url(values: dict, errors: list[str]) -> str:
+def _http_url(values: dict, name: str, errors: list[str]) -> str:
     """Leer ist erlaubt; sonst nur http(s) mit Host und ohne Whitespace."""
-    raw = str(values.get("NotifyUrl", "")).strip()
+    raw = str(values.get(name, "")).strip()
     if not raw:
         return ""
     if any(ch.isspace() for ch in raw):
-        errors.append("NotifyUrl must be a http:// or https:// URL without whitespace.")
+        errors.append(f"{name} must be a http:// or https:// URL without whitespace.")
         return ""
     try:
         parts = urlsplit(raw)
         parts.port  # invalid ports raise ValueError
     except ValueError as exc:
-        errors.append(f"NotifyUrl is not a valid URL: {exc}")
+        errors.append(f"{name} is not a valid URL: {exc}")
         return ""
     if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
-        errors.append("NotifyUrl must be a http:// or https:// URL with a host.")
+        errors.append(f"{name} must be a http:// or https:// URL with a host.")
         return ""
     return raw
+
+
+def _notify_url(values: dict, errors: list[str]) -> str:
+    return _http_url(values, "NotifyUrl", errors)
 
 
 def apply_setup(values: dict) -> dict:
@@ -117,6 +121,29 @@ def apply_setup(values: dict) -> dict:
         effective_token = notify_token
     else:
         effective_token = str(cfg.get("NotifyToken", "") or "").strip()
+    vinted_url = _http_url(values, "VintedGateUrl", errors)
+    vinted_root = _folder(values, "VintedRoot") or "/data/vinted"
+    if any(ch in vinted_root for ch in ("\r", "\n")):
+        errors.append("VintedRoot must not contain line breaks.")
+        vinted_root = "/data/vinted"
+    raw_vinted_token = str(values.get("VintedGateToken", ""))
+    vinted_token = raw_vinted_token.strip()
+    if any(ch in raw_vinted_token for ch in ("\r", "\n")):
+        errors.append("VintedGateToken must not contain line breaks.")
+        vinted_token = ""
+    elif vinted_token:
+        try:
+            vinted_token.encode("latin-1")
+        except UnicodeEncodeError:
+            errors.append("VintedGateToken must contain ASCII/Latin-1 characters only.")
+            vinted_token = ""
+    if not vinted_url:
+        effective_vinted_token = ""
+    elif vinted_token:
+        effective_vinted_token = vinted_token
+    else:
+        effective_vinted_token = str(cfg.get("VintedGateToken", "") or "").strip()
+
     cfg.update({
         "TransportMode": "App", "ConnectionMode": "App",
         "ImportEnabled": has_clouds and has_inbox,
@@ -129,6 +156,8 @@ def apply_setup(values: dict) -> dict:
         "RescanMinutes": int(rescan), "DeepRescanDays": int(deep_days),
         "BackupTimeoutHours": timeout_h,
         "NotifyUrl": notify_url, "NotifyToken": effective_token,
+        "VintedGateUrl": vinted_url, "VintedGateToken": effective_vinted_token,
+        "VintedRoot": vinted_root,
         "AlertStallHours": stall_h, "AlertRepeatHours": repeat_h,
     })
     if not errors:

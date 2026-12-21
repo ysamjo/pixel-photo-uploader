@@ -17,6 +17,7 @@ from .fingerprints import file_sha256, is_supported_media
 from .media import is_file_ready, media_category, media_date
 from .runner import touch_heartbeat
 from .util import write_log
+from .vinted_gate import MAX_UPLOAD_BYTES, classify_paths, is_vinted_still
 
 # Cloud mounts (rclone/FUSE, e.g. via ZimaOS Files) and sync clients leave
 # debris that must never enter the archive or a handover batch. The Dropbox
@@ -119,7 +120,7 @@ class _DestinationIndex:
                 children = []
             for child in children:
                 try:
-                    if child.is_file() and not child.is_symlink():
+                    if child.is_file() and not child.is_symlink() and not child.name.startswith("."):
                         by_size.setdefault(child.stat().st_size, []).append(child)
                 except OSError:
                     continue
@@ -141,6 +142,46 @@ def move_media_file(source: Path, folder: Path, reason: str,
     dest = _unique_destination(folder, source.name)
     size = source.stat().st_size
     _relocate(source, dest)
+    if index is not None:
+        index.note_moved(folder, dest, size)
+    write_log(f"Moved ({reason}): {source} -> {dest}", "OK")
+    return ("Moved", dest)
+
+
+def _relocate_vinted(source: Path, dest: Path) -> None:
+    """Atomarer Move nach Vinted: gleiche Platte per os.replace, sonst .part + Rename."""
+    try:
+        os.replace(source, dest)
+        return
+    except OSError as exc:
+        if exc.errno not in (errno.EXDEV, None) and "Invalid cross-device" not in str(exc):
+            raise
+    part = dest.with_name(f".{dest.name}.part")
+    try:
+        shutil.copy2(source, part)
+        if part.stat().st_size != source.stat().st_size:
+            raise IOError(f"Size check failed moving {source} -> {dest}")
+        os.replace(part, dest)
+        source.unlink()
+    except Exception:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def move_vinted_file(source: Path, folder: Path, reason: str,
+                     index: "_DestinationIndex | None" = None) -> tuple[str, Path | None]:
+    folder.mkdir(parents=True, exist_ok=True)
+    dup = _find_duplicate(source, folder, index)
+    if dup is not None:
+        source.unlink()
+        write_log(f"Duplicate removed ({reason}): {source}; identical to {dup}", "OK")
+        return ("Duplicate", None)
+    dest = _unique_destination(folder, source.name)
+    size = source.stat().st_size
+    _relocate_vinted(source, dest)
     if index is not None:
         index.note_moved(folder, dest, size)
     write_log(f"Moved ({reason}): {source} -> {dest}", "OK")
@@ -203,16 +244,52 @@ def run_import(cfg: dict) -> dict:
     write_log("Sorting inbox ...")
     touch_heartbeat("sort:inbox")
     sort_started = time.monotonic()
+    inbox_items: list[tuple[Path, str]] = []
     for f in sorted([p for p in inbox.iterdir() if p.is_file() and not p.is_symlink()]):
         touch_heartbeat("sort:inbox")
         if not is_supported_media(f) or is_ignorable(f) or not is_file_ready(f, stable_before):
             continue
-        category = media_category(f)
-        if category in ("Screenshots", "Memes"):
-            dest_folder = inbox / category
-        else:
-            dest_folder = archive / media_date(f).strftime("%Y.%m")
-        result, dest = move_media_file(f, dest_folder, f"Sort: {category}", index)
+        inbox_items.append((f, media_category(f)))
+    gate_url = str(cfg.get("VintedGateUrl") or "").strip()
+    gate_token = str(cfg.get("VintedGateToken") or "").strip()
+    vinted_root = Path(str(cfg.get("VintedRoot") or "/data/vinted"))
+    gate_results: dict[Path, dict] = {}
+    if gate_url:
+        candidates = [f for f, cat in inbox_items
+                      if cat == "Archive" and is_vinted_still(f)
+                      and f.stat().st_size <= MAX_UPLOAD_BYTES]
+        if candidates:
+            gate_results = classify_paths(
+                gate_url, candidates, token=gate_token,
+                on_progress=lambda _p: touch_heartbeat("sort:inbox"))
+    for f, category in inbox_items:
+        month = media_date(f).strftime("%Y.%m")
+        gate = gate_results.get(f)
+        action = str(gate.get("action") or "") if gate else ""
+        result = dest = None
+        handled = False
+        if action in ("vinted", "review", "defer"):
+            if action == "vinted":
+                dest_folder = vinted_root / "_eingang" / month
+            elif action == "review":
+                dest_folder = vinted_root / "_eingang" / "_pruefung"
+            else:
+                dest_folder = vinted_root / str(gate.get("defer_dir") or "_warteschlange") / month
+            try:
+                result, dest = move_vinted_file(f, dest_folder, f"Vinted: {action}", index)
+                handled = True
+            except OSError as exc:
+                write_log(f"Move nach Vinted fehlgeschlagen ({exc}); "
+                          f"{f.name} geht ins Archiv", "WARN")
+        if not handled:
+            if gate and gate.get("failed"):
+                write_log(f"Vinted-Gate nicht erreichbar, {f.name} ins Archiv: "
+                          f"{gate.get('reason')}", "WARN")
+            if category in ("Screenshots", "Memes"):
+                dest_folder = inbox / category
+            else:
+                dest_folder = archive / month
+            result, dest = move_media_file(f, dest_folder, f"Sort: {category}", index)
         if result == "Moved":
             moved += 1
             try:
