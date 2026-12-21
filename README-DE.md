@@ -29,6 +29,7 @@ Kein ADB, kein USB-Kabel nötig — läuft 24/7 als Container auf ZimaOS.
 2. **Das Archiv ist die Bibliothek:** Daraus wird ausschließlich kopiert.
 3. **Duplikate entscheidet SHA-256:** Nicht der Dateiname.
 4. **Screenshots & Memes:** Bleiben im Eingang und gehen nie ans Pixel.
+4a. **Vinted-Gate (optional):** Ist `VintedGateUrl` gesetzt, fragt die Sortierung den Dienst `vinted-kleidung` (`POST /gate`, nur Standbilder, 8 s Timeout, 2–4 parallel). `vinted` → `/data/vinted/_eingang/YYYY.MM`, `review` → `/data/vinted/_eingang/_pruefung`, HTTP `503` mit `action: defer` → `/data/vinted/_warteschlange/YYYY.MM` (Auto-Retry nach dem Gemini-Kontingent-Reset). Ist der Dienst offline oder ein Fehler passiert, landet das Bild wie bisher im Archiv (fail-open).
 5. **Datei für Datei abgerechnet:** Eine offene Handreichung hält die Queue nicht auf – der nächste Batch läuft mit, das Telefon hält dabei nie mehr als eine Batchgröße.
 6. **Keine Datei wartet ewig:** Was nach `BackupTimeoutHours` (Standard 24 h) keinen Rückbeleg hat, wandert in `unverified.csv` und gibt den Batch-Ordner frei. Das Archiv behält seine Kopie, nur die Handreichung aufs Pixel endet; die Datei wird später in kleinen Retry-Paketen automatisch erneut eingereiht.
 7. **Eine Absage ist kein Erfolgsbeleg:** Sagt Google Fotos zweimal „Nichts freizugeben", bleibt der Upload unbestätigt. Die Datei kommt nach `unverified.csv`, ihre Handreichung wird sofort vom Pixel entfernt und die Archiv-Kopie bleibt erhalten. Frühestens nach 24 h läuft sie in einem kleinen Verifikations-Retry (max. 0,5 GiB pro Auffüllung) erneut ein.
@@ -66,7 +67,8 @@ app/                       Python-Kern
   config.py                Konfiguration, Wurzel- und Schachtelprüfung
   fingerprints.py          Zeitstempel + SHA-256 Fingerabdruck
   store.py                 catalog / completed / staged / blocked / lastscan
-  pipeline.py              Import -> Archiv/YYYY.MM
+  pipeline.py              Import -> Archiv/YYYY.MM (optional mit Vinted-Gate)
+  vinted_gate.py           Client fuer vinted-kleidung POST /gate (fail-open)
   batches.py               Übergabe in Batches/ + Rückbelege
   sync.py                  Sync-Durchlauf & Zähler
   runner.py                Job-Sperre & Sync-Anforderung
@@ -87,17 +89,17 @@ tests/                     pytest-Suite (kein Netzwerk nötig)
 Entweder direkt auf dem ZimaOS-NAS bauen:
 ```bash
 cd /DATA/AppData/pixel-photo-uploader
-docker build -t pixel-photo-uploader:3.3.34 .
+docker build -t pixel-photo-uploader:3.4.0 .
 ```
 
 Oder vom Entwicklungsrechner übertragen:
 ```bash
 # Auf dem Mac/PC:
-docker save pixel-photo-uploader:3.3.34 | gzip > pixel-photo-uploader-3.3.34.tar.gz
-scp pixel-photo-uploader-3.3.34.tar.gz user@<ZIMAOS-IP>:/DATA/AppData/pixel-photo-uploader/
+docker save pixel-photo-uploader:3.4.0 | gzip > pixel-photo-uploader-3.4.0.tar.gz
+scp pixel-photo-uploader-3.4.0.tar.gz user@<ZIMAOS-IP>:/DATA/AppData/pixel-photo-uploader/
 
 # Auf ZimaOS via SSH:
-docker load < /DATA/AppData/pixel-photo-uploader/pixel-photo-uploader-3.3.34.tar.gz
+docker load < /DATA/AppData/pixel-photo-uploader/pixel-photo-uploader-3.4.0.tar.gz
 ```
 
 ### 2. Im ZimaOS App-Manager installieren

@@ -36,6 +36,9 @@ DEFAULTS: dict = {
     "RemoteRoot": "/sdcard/DCIM/Camera/PixelUploader",
     "NotifyUrl": "",
     "NotifyToken": "",
+    "VintedGateUrl": "",
+    "VintedGateToken": "",
+    "VintedRoot": "/data/vinted",
     "AlertStallHours": DEFAULT_ALERT_STALL_HOURS,
     "AlertRepeatHours": DEFAULT_ALERT_REPEAT_HOURS,
 }
