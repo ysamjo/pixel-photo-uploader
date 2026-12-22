@@ -86,6 +86,13 @@
     return Math.round(v).toLocaleString("de-DE");
   }
 
+  function fmtNum(n) {
+    if (n === null || n === undefined || n === "") return "–";
+    const v = Number(n);
+    if (!Number.isFinite(v)) return "–";
+    return v.toLocaleString("de-DE", { maximumFractionDigits: 2 });
+  }
+
   function fmtGiB(bytes, digits = 2) {
     const v = Number(bytes);
     if (!Number.isFinite(v)) return "–";
@@ -292,8 +299,8 @@
     if (night) {
       nightBlock.hidden = false;
       $("night-title").textContent = night.ongoing
-        ? "Diese Nacht bisher (22–08 Uhr)"
-        : "Letzte Nacht (22–08 Uhr)";
+        ? "Diese Nacht bisher (22–08 Uhr Berlin)"
+        : "Letzte Nacht (22–08 Uhr Berlin)";
       $("night-gib").textContent = fmtGiB(night.receipt_bytes);
       $("night-sub").textContent =
         ` · ${fmtInt(night.receipt_count)} Belege (${fmtGiB(night.duplicate_bytes)} Duplikate separat)`;
@@ -303,8 +310,11 @@
 
     // Pixel-Übergabe
     $("px-staged").textContent = `${fmtInt(d.staged)} Dateien`;
-    $("px-batch").textContent = `${Number(d.batch_gib || 0).toLocaleString("de-DE")} GiB`;
+    $("px-completed").textContent = fmtInt(d.completed);
+    $("px-batch").textContent = `${fmtNum(d.batch_gib ?? 0)} GiB`;
     $("px-24h").textContent = fmtGiB(bytes24h);
+    const assumedBytes24h = Number(d.completed_assumed_bytes_24h || 0);
+    $("px-24h-assumed").textContent = `${fmtGiB(assumedBytes24h)} davon angenommen`;
     const assumedCount = Number(d.completed_assumed_count || 0);
     const assumedBytes = Number(d.completed_assumed_bytes || 0);
     $("px-assumed").textContent =
@@ -313,6 +323,15 @@
 
     const wd = d.photos_watchdog && d.photos_watchdog.message;
     $("px-watchdog").textContent = wd || "Google-Fotos-Wächter ohne Statusmeldung.";
+
+    // Einstellungen & Pfade
+    $("cfg-rescan").textContent = `alle ${fmtInt(d.rescan_minutes)} min`;
+    $("cfg-deep-rescan").textContent = `alle ${fmtNum(d.deep_rescan_days)} Tage`;
+    $("cfg-stable").textContent = `${fmtInt(d.stable_seconds)} s`;
+    $("cfg-timeout").textContent = `nach ${fmtNum(d.backup_timeout_hours)} h ohne Beleg`;
+    $("cfg-archive").textContent = d.archive || "–";
+    $("cfg-staging").textContent = d.staging || "–";
+    $("cfg-control").textContent = d.control || "–";
   }
 
   // ---- Rendering: Chart, Storage, Companion, Issues ----

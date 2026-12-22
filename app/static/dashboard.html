@@ -91,7 +91,6 @@
       <p id="unconfigured-hint" class="muted-note">Bitte zuerst Pfade und Einstellungen speichern.</p>
       <div class="row-actions">
         <button type="button" class="btn-primary" id="goto-setup-btn">Zur Einrichtung</button>
-        <a href="/" class="link-btn">Klassische Statusseite öffnen</a>
       </div>
     </section>
 
@@ -195,7 +194,7 @@
           <p class="muted-note" id="eta-sub">–</p>
 
           <div class="sub-block" id="night-block" hidden>
-            <h3 id="night-title">Letzte Nacht (22–08 Uhr)</h3>
+            <h3 id="night-title">Letzte Nacht (22–08 Uhr Berlin)</h3>
             <p class="stat-line"><strong id="night-gib">–</strong> <span id="night-sub" class="muted-note"></span></p>
           </div>
 
@@ -221,9 +220,10 @@
           <h2>Pixel-Übergabe</h2>
           <dl class="kv-list">
             <div class="kv-row"><dt>Bereitgestellt</dt><dd id="px-staged">–</dd></div>
+            <div class="kv-row"><dt>Abgeschlossen gesamt</dt><dd id="px-completed">–</dd></div>
             <div class="kv-row"><dt>Batchgröße</dt><dd id="px-batch">–</dd></div>
-            <div class="kv-row"><dt>Bestätigt (24 h)</dt><dd id="px-24h">–</dd></div>
-            <div class="kv-row"><dt>Nur angenommen</dt><dd id="px-assumed">–</dd></div>
+            <div class="kv-row"><dt>Bestätigt (24 h)</dt><dd><span id="px-24h">–</span><span class="kv-sub" id="px-24h-assumed">–</span></dd></div>
+            <div class="kv-row"><dt>Nur angenommen<span class="kv-sub">ohne Beleg, Archiv-Kopie bleibt</span></dt><dd id="px-assumed">–</dd></div>
             <div class="kv-row"><dt>Blockiert</dt><dd id="px-blocked">–</dd></div>
           </dl>
           <p class="watchdog-note" id="px-watchdog"></p>
@@ -233,6 +233,21 @@
           </div>
         </article>
       </div>
+
+      <article class="card config-summary-card" id="config-summary-card">
+        <h2>Einstellungen &amp; Pfade</h2>
+        <dl class="config-grid">
+          <div class="tele-item"><dt>Grundabgleich</dt><dd id="cfg-rescan">–</dd></div>
+          <div class="tele-item"><dt>Vollabgleich</dt><dd id="cfg-deep-rescan">–</dd></div>
+          <div class="tele-item"><dt>Stabilität</dt><dd id="cfg-stable">–</dd></div>
+          <div class="tele-item"><dt>Abbruch</dt><dd id="cfg-timeout">–</dd></div>
+        </dl>
+        <dl class="config-paths">
+          <div class="tele-item"><dt>Archiv</dt><dd class="path-val" id="cfg-archive">–</dd></div>
+          <div class="tele-item"><dt>Übergabe</dt><dd class="path-val" id="cfg-staging">–</dd></div>
+          <div class="tele-item"><dt>Rückbelege</dt><dd class="path-val" id="cfg-control">–</dd></div>
+        </dl>
+      </article>
 
       <article class="card live-link-card" id="pixel-live-card">
         <div class="card-head wrap-head">
@@ -327,9 +342,6 @@
             <label class="radio-row"><input type="radio" name="color-scheme" value="light"> <span>Hell</span></label>
             <label class="radio-row"><input type="radio" name="color-scheme" value="dark"> <span>Dunkel</span></label>
           </fieldset>
-          <p class="muted-note">
-            Die klassische HTML-Ansicht ohne JavaScript bleibt jederzeit unter <a href="/">/</a> erreichbar.
-          </p>
         </article>
 
         <article class="card">
