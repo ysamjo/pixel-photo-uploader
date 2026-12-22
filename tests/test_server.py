@@ -1,81 +1,9 @@
-"""Statusseite: Zaehler, Knoepfe und Setup ohne SSH. Handlers sind ohne HTTP pruefbar."""
+"""Modernes Dashboard unter /, API-Status, Setup, Alarme und Sync-Endpunkte."""
 import pytest
 
-from app import runner
-from app.server import companion_lines, handle_request_sync, handle_setup, render_page
-
-
-def _info(**over) -> dict:
-    info = {
-        "version": "3.3.12", "configured": True, "archive": "/data/archive",
-        "catalog_files": 1234, "open_stable": 21, "open_bytes": 3221225472,
-        "staged": 5, "completed": 900, "batch_gib": 5.0, "stable_seconds": 120,
-        "rescan_minutes": 360, "deep_rescan_days": 7, "running": "", "pending": "",
-        "completed_bytes": 49142109367, "completed_bytes_24h": 34068593739,
-        "completed_24h": 3212, "unverified": 842, "unverified_due": 300, "blocked": 831,
-        "completed_verified_bytes": 49142109367, "completed_verified_count": 900,
-        "completed_assumed_bytes": 0, "completed_assumed_count": 0,
-        "completed_verified_bytes_24h": 34068593739,
-        "completed_assumed_bytes_24h": 0,
-    }
-    info.update(over)
-    return info
-
-
-def test_seite_zeigt_zaehler_beide_knoepfe_und_log():
-    html = render_page(_info(), log_lines=["2026-09-23 12:00:00 [OK] Catalog: 1 files"])
-    assert "1.234" in html and "21" in html and "3,00 GiB" in html
-    assert 'value="deep"' in html
-    assert "Sync jetzt" in html and "Vollabgleich" in html
-    assert "Catalog: 1 files" in html
-
-
-def test_zaehler_sind_deutsch_formatiert():
-    html = render_page(_info(catalog_files=178104, open_stable=172543,
-                             open_bytes=1594536093406))
-    assert "178.104" in html and "172.543" in html
-    assert "1.485,03 GiB" in html
-    assert "45,77 GiB</b>belegt hochgeladen" in html
-    assert "31,73 GiB</b>belegt in den letzten 24 h" in html
-    assert "842" in html and "300 retry-bereit" in html and "831" in html
-    assert "178104" not in html and "1485.03 GiB" not in html
-
-
-def test_angenommene_dateien_zaehlen_nicht_als_hochgeladen():
-    """\"Assumed completed\" ohne Rueckbeleg muss getrennt von belegten Uploads stehen."""
-    html = render_page(_info(
-        completed_verified_bytes=155584 * 1024**2 * 1000,
-        completed_verified_count=15584,
-        completed_assumed_bytes=39850 * 1024**2 * 100,
-        completed_assumed_count=45156,
-        completed_verified_bytes_24h=1024**3,
-        completed_assumed_bytes_24h=2 * 1024**3,
-    ))
-    assert "belegt hochgeladen" in html and "nur angenommen" in html
-    assert "15.584 Dateien mit Rückbeleg" in html
-    assert "45.156 Dateien ohne Beleg" in html
-    assert "2,00 GiB davon angenommen" in html
-
-
-def test_nachtbilanz_zeigt_nur_erfolgsbelege_als_upload():
-    night = {"receipt_bytes": 2 * 1024**3, "receipt_count": 1234,
-             "duplicate_bytes": 1024**3, "ongoing": False}
-    html = render_page(_info(night=night))
-    assert "2,00 GiB</b>letzte Nacht (22–08 Uhr Berlin)" in html
-    assert "1.234 Dateien mit Pixel-Erfolgsbeleg; 1,00 GiB Duplikate separat" in html
-    assert "diese Nacht bisher" in render_page(_info(night={**night, "ongoing": True}))
-
-
-def test_seite_ohne_config_bietet_setup_an(tmp_path):
-    html = render_page({"configured": False, "hint": "Noch nicht eingerichtet"})
-    assert 'name="SourceRoot"' in html and 'name="StagingRoot"' in html
-    assert "Noch nicht eingerichtet" in html
-
-
-def test_abgelehntes_setup_erscheint_auf_der_seite():
-    html = render_page(_info(),
-                       message="Folders 'InboxRoot' and 'SourceRoot' must not be equal or nested")
-    assert "must not be equal or nested" in html
+from app import APP_VERSION, runner
+from app.server import (SETUP_DEFAULTS, compact_companion, companion_lines,
+                        handle_request_sync, handle_setup)
 
 
 def test_setup_form_hinterlaesst_keine_halbe_config(tmp_path, monkeypatch):
@@ -109,19 +37,7 @@ def test_pixel_protok_liest_die_letzten_zeilen(tmp_path):
     assert companion_lines(str(control), limit=2) == ["b", "c"]
 
 
-def test_pixel_protok_showt_auf_der_seite_und_escapt(tmp_path):
-    control = tmp_path / "control"
-    control.mkdir()
-    (control / "companion-log.txt").write_text(
-        "Kein Bestaetigungsknopf <img src=x onerror=alert(1)>\n", encoding="utf-8")
-    html = render_page(_info(), companion_lines=companion_lines(str(control)))
-    assert "Pixel meldet" in html
-    assert "Kein Bestaetigungsknopf" in html
-    assert "<img" not in html
-
-
 def test_pixel_protok_kuerzt_zeit_und_fasst_wiederholungen_zusammen():
-    from app.server import compact_companion
     lines = [
         "2026-10-23 08:01:02  Überwachung gestartet.",
         "2026-10-23 08:01:32  Kein Bestätigungsknopf.",
@@ -134,22 +50,6 @@ def test_pixel_protok_kuerzt_zeit_und_fasst_wiederholungen_zusammen():
         "08:01:32  Kein Bestätigungsknopf.  (x 3)",
         "08:03:02  Fertig.",
     ]
-
-
-def test_pixel_protok_zeigt_phasen_und_fehler_gefiltert(tmp_path):
-    control = tmp_path / "control"
-    control.mkdir()
-    (control / "companion-log.txt").write_text(
-        "2026-10-23 08:01:02  [PHASE] Überwachung gestartet.\n"
-        "2026-10-23 08:01:32  Kein Bestätigungsknopf.\n"
-        "2026-10-23 08:02:02  [FEHLER] Fotos hängt.\n"
-        "2026-10-23 08:03:02  [BEDIENUNGSHILFE] Bedienungshilfe beendet (onDestroy).\n",
-        encoding="utf-8")
-    html = render_page(_info(), companion_lines=companion_lines(str(control)))
-    assert "Phasen und Fehler" in html
-    assert "[FEHLER] Fotos hängt." in html
-    assert "[BEDIENUNGSHILFE] Bedienungshilfe beendet (onDestroy)." in html
-    assert html.count("Kein Bestätigungsknopf.") == 1
 
 
 def test_routine_herzschlaege_fallen_aus_der_anzeige(tmp_path):
@@ -170,11 +70,6 @@ def test_routine_herzschlaege_fallen_aus_der_anzeige(tmp_path):
     ]
 
 
-def test_seite_ohne_pixel_protok_nennt_keine_leere_grouppe():
-    html = render_page(_info())
-    assert "Pixel meldet" not in html
-
-
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     pytest.importorskip("fastapi")
@@ -185,10 +80,84 @@ def client(tmp_path, monkeypatch):
     return TestClient(create_app())
 
 
-def test_routes_ohne_config(client, tmp_path):
+def test_root_liefert_modernes_dashboard_und_dashboard_leitet_weiter(client):
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "text/html" in home.headers["content-type"]
+    assert home.headers.get("cache-control") == "no-cache"
+    html = home.text
+    assert "Pixel Photo Uploader" in html
+    assert "/static/dashboard.css" in html
+    assert "/static/dashboard.js" in html
+
+    # Keine alten Fallback-Links oder Selbstverweise
+    assert "Klassische Statusseite öffnen" not in html
+    assert "bleibt jederzeit unter" not in html
+    assert 'href="/dashboard"' not in html
+    assert 'href="/"' not in html
+
+    # Alle nachgezogenen Kennzahlen und Abschnitte
+    assert "Abgeschlossen gesamt" in html
+    assert 'id="px-completed"' in html
+    assert 'id="px-24h"' in html
+    assert 'id="px-24h-assumed"' in html
+    assert "ohne Beleg, Archiv-Kopie bleibt" in html
+    assert "Letzte Nacht (22–08 Uhr Berlin)" in html
+    assert "Einstellungen &amp; Pfade" in html
+    for elem_id in (
+        "cfg-rescan", "cfg-deep-rescan", "cfg-stable", "cfg-timeout",
+        "cfg-archive", "cfg-staging", "cfg-control",
+    ):
+        assert f'id="{elem_id}"' in html
+
+    # Setup-Felder inkl. Benachrichtigungen und Vinted-Gate
+    for name in (
+        "SourceRoot", "StagingRoot", "ControlRoot", "NotifyUrl", "NotifyToken",
+        "AlertStallHours", "AlertRepeatHours", "VintedGateUrl", "VintedGateToken",
+        "VintedRoot",
+    ):
+        assert f'name="{name}"' in html
+
+    redirect = client.get("/dashboard", follow_redirects=False)
+    assert redirect.status_code == 307
+    assert redirect.headers["location"] == "/"
+
+    css = client.get("/static/dashboard.css")
+    assert css.status_code == 200
+    assert "text/css" in css.headers["content-type"]
+    assert "color-scheme: light dark" in css.text
+
+    js = client.get("/static/dashboard.js")
+    assert js.status_code == 200
+    assert "javascript" in js.headers["content-type"]
+    for snippet in (
+        "davon angenommen",
+        "22–08 Uhr Berlin",
+        'px-completed',
+        'px-24h-assumed',
+        'cfg-rescan',
+        'cfg-deep-rescan',
+        'cfg-stable',
+        'cfg-timeout',
+        'cfg-archive',
+        'cfg-staging',
+        'cfg-control',
+        "de-DE",
+    ):
+        assert snippet in js.text
+
+    assert client.get("/static/unknown.js").status_code == 404
+    assert client.get("/static/..%2Fserver.py").status_code == 404
+
+
+def test_routes_ohne_config_enthalten_setup_defaults_und_watchdog(client, tmp_path):
     assert client.get("/").status_code == 200
     status = client.get("/api/status").json()
+    assert status["version"] == APP_VERSION
     assert status["configured"] is False
+    assert status["setup"] == SETUP_DEFAULTS
+    assert status["photos_watchdog"]["state"] == "unavailable"
+    assert "hint" in status
     assert client.get("/api/log").status_code == 200
 
 
@@ -199,28 +168,56 @@ def test_setup_ueber_http_und_bitte_danach(client, tmp_path):
         "BatchGiB": "5", "StableSeconds": "120", "RescanMinutes": "360",
         "DeepRescanDays": "7",
     }
-    page = client.post("/api/setup", data=form)
-    assert page.status_code == 200
-    assert "Eingerichtet" in page.text
+    resp = client.post("/api/setup", data=form, follow_redirects=False)
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/"
+
     status = client.get("/api/status").json()
     assert status["configured"] is True
+    assert status["completed"] == 0
+    assert status["completed_assumed_bytes_24h"] == 0
+    assert status["archive"] == str(tmp_path / "archive")
+    assert status["staging"] == str(tmp_path / "staging")
+    assert status["control"] == str(tmp_path / "control")
+    assert status["rescan_minutes"] == 360
+    assert status["deep_rescan_days"] == 7
+    assert status["stable_seconds"] == 120
+    assert status["backup_timeout_hours"] == 24
     assert status["night"]["timezone"] == "Europe/Berlin"
     assert status["night"]["receipt_count"] == 0
 
     queued = client.post("/api/sync", data={"kind": "deep"}, follow_redirects=False)
     assert queued.status_code == 303 and queued.headers["location"] == "/"
     assert runner.pending_request() == "deep"
-    assert "Vollabgleich eingereiht" in client.get("/").text
+    assert client.get("/api/status").json()["pending"] == "deep"
 
 
-def test_eingabe_wird_escapiert_und_beibehalten(client, tmp_path):
-    page = client.post("/api/setup", data={
-        "SourceRoot": "</title><img src=x onerror=alert(1)>", "StagingRoot": "",
-        "ControlRoot": ""})
-    assert page.status_code == 200
-    assert "<img" not in page.text
-    assert "&lt;img" in page.text
-    assert "StagingRoot is required" in page.text
+def test_fehlerhaftes_setup_reflektiert_kein_html(client):
+    resp = client.post(
+        "/api/setup",
+        data={
+            "SourceRoot": "</title><img src=x onerror=alert(1)>",
+            "StagingRoot": "",
+            "ControlRoot": "",
+        },
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    assert resp.headers["location"] == "/"
+    assert "<img" not in client.get("/").text
+
+    json_resp = client.post(
+        "/api/setup",
+        data={
+            "SourceRoot": "</title><img src=x onerror=alert(1)>",
+            "StagingRoot": "",
+            "ControlRoot": "",
+        },
+        headers={"Accept": "application/json"},
+    )
+    assert json_resp.status_code == 200
+    assert json_resp.json()["ok"] is False
+    assert "StagingRoot is required" in json_resp.json()["message"]
 
 
 def test_watchdog_status_ist_frisch_und_enthaelt_keine_rohen_adb_fehler(tmp_path, monkeypatch):
@@ -239,35 +236,7 @@ def test_watchdog_status_ist_frisch_und_enthaelt_keine_rohen_adb_fehler(tmp_path
     assert watchdog_status()["state"] == "unavailable"
 
 
-def test_setup_und_status_zeigen_benachrichtigungsfelder():
-    html = render_page(_info())
-    for name in ("NotifyUrl", "NotifyToken", "AlertStallHours", "AlertRepeatHours"):
-        assert f'name="{name}"' in html
-    assert "Testmeldung senden" in html
-    assert 'action="/api/notify/test"' in html
-
-
-def test_warnbanner_bei_aktiven_alarmen():
-    alerts = {
-        "configured": False, "active_count": 1, "active": ["upload_stall"],
-        "details": {"upload_stall": {"message": "Stillstand: seit 8 h kein Beleg"}},
-    }
-    html = render_page(_info(alerts=alerts))
-    assert "Warnung: der Upload braucht Aufmerksamkeit" in html
-    assert "Stillstand: seit 8 h kein Beleg" in html
-    assert "NotifyUrl" in html
-    assert "alert-banner" in html
-    assert "Warnung: der Upload" not in render_page(_info())
-
-
-def test_warnbanner_escapt_alarmtexte():
-    alerts = {"configured": True, "active_count": 1, "active": ["watchdog_alert"],
-              "details": {"watchdog_alert": {"message": "<img src=x onerror=alert(1)>"}}}
-    html = render_page(_info(alerts=alerts))
-    assert "&lt;img" in html and "<img" not in html
-
-
-def test_status_und_warnbanner_aus_gespeichertem_zustand(client, tmp_path, monkeypatch):
+def test_status_und_alarme_aus_gespeichertem_zustand(client, tmp_path):
     import json
     from app import alert_state_path
 
@@ -276,7 +245,8 @@ def test_status_und_warnbanner_aus_gespeichertem_zustand(client, tmp_path, monke
         "ControlRoot": str(tmp_path / "control"), "NotifyUrl": "https://ntfy.sh/ppu",
         "AlertStallHours": "6", "AlertRepeatHours": "24",
     }
-    assert client.post("/api/setup", data=form).status_code == 200
+    resp = client.post("/api/setup", data=form, headers={"Accept": "application/json"})
+    assert resp.status_code == 200 and resp.json()["ok"] is True
     status = client.get("/api/status").json()
     assert status["setup"]["NotifyUrl"] == "https://ntfy.sh/ppu"
     assert status["setup"]["AlertStallHours"] == "6"
@@ -288,13 +258,12 @@ def test_status_und_warnbanner_aus_gespeichertem_zustand(client, tmp_path, monke
                                     "last_sent": None, "last_error": None,
                                     "message": "Stillstand: kein Beleg"}}
     }), encoding="utf-8")
-    assert "Stillstand: kein Beleg" in client.get("/").text
-    assert client.get("/api/status").json()["alerts"]["active"] == ["upload_stall"]
+    alerts = client.get("/api/status").json()["alerts"]
+    assert alerts["active"] == ["upload_stall"]
+    assert alerts["details"]["upload_stall"]["message"] == "Stillstand: kein Beleg"
 
 
 def test_testmeldung_ueber_http(client, tmp_path, monkeypatch):
-    from app.server import handle_setup
-
     result = handle_setup({
         "SourceRoot": str(tmp_path / "archive"), "StagingRoot": str(tmp_path / "staging"),
         "ControlRoot": str(tmp_path / "control"), "NotifyUrl": "https://ntfy.sh/ppu",
@@ -303,10 +272,9 @@ def test_testmeldung_ueber_http(client, tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr("app.server.send_test_notification",
                         lambda cfg, **kw: (calls.append(cfg), (True, ""))[1])
-    page = client.post("/api/notify/test")
-    assert page.status_code == 200
-    assert "text/html" in page.headers["content-type"]
-    assert "Testmeldung gesendet." in page.text
+    redirect = client.post("/api/notify/test", follow_redirects=False)
+    assert redirect.status_code == 303
+    assert redirect.headers["location"] == "/"
     assert len(calls) == 1
     assert client.post("/api/notify/test",
                        headers={"Accept": "application/json"}).json() == {
@@ -314,11 +282,12 @@ def test_testmeldung_ueber_http(client, tmp_path, monkeypatch):
 
     monkeypatch.setattr("app.server.send_test_notification",
                         lambda cfg, **kw: (False, "ntfy down"))
-    assert "fehlgeschlagen: ntfy down" in client.post("/api/notify/test").text
+    assert client.post("/api/notify/test",
+                       headers={"Accept": "application/json"}).json() == {
+        "ok": False, "message": "Testmeldung fehlgeschlagen: ntfy down"}
 
 
 def test_healthz_meldet_ok(client):
-    from app import APP_VERSION
     resp = client.get("/healthz")
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "version": APP_VERSION}
@@ -332,7 +301,8 @@ def test_notify_token_nicht_im_klartext_und_ungueltige_stunden_sicher(client, tm
         "ControlRoot": str(tmp_path / "control"), "NotifyUrl": "https://ntfy.sh/ppu",
         "NotifyToken": "top-secret-token",
     }
-    assert client.post("/api/setup", data=form).status_code == 200
+    resp = client.post("/api/setup", data=form, headers={"Accept": "application/json"})
+    assert resp.status_code == 200 and resp.json()["ok"] is True
     status = client.get("/api/status").json()
     assert status["setup"]["NotifyToken"] == ""
     assert status["setup"]["NotifyTokenSet"] is True
@@ -346,30 +316,6 @@ def test_notify_token_nicht_im_klartext_und_ungueltige_stunden_sicher(client, tm
     status2 = client.get("/api/status").json()
     assert status2["configured"] is True
     assert status2["setup"]["AlertStallHours"] == "6"
-
-
-def test_dashboard_route_und_statische_assets(client):
-    home = client.get("/")
-    assert home.status_code == 200
-    assert 'href="/dashboard"' in home.text
-
-    dash = client.get("/dashboard")
-    assert dash.status_code == 200
-    assert "Pixel Photo Uploader" in dash.text
-    assert "/static/dashboard.css" in dash.text
-    assert "/static/dashboard.js" in dash.text
-
-    css = client.get("/static/dashboard.css")
-    assert css.status_code == 200
-    assert "text/css" in css.headers["content-type"]
-    assert "color-scheme: light dark" in css.text
-
-    js = client.get("/static/dashboard.js")
-    assert js.status_code == 200
-    assert "javascript" in js.headers["content-type"]
-
-    assert client.get("/static/unknown.js").status_code == 404
-    assert client.get("/static/..%2Fserver.py").status_code == 404
 
 
 def test_sync_und_setup_liefern_json_bei_accept_header(client, tmp_path):

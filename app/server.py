@@ -1,12 +1,10 @@
-"""Web UI: status, setup form and run buttons. CLI and watcher stay authoritative.
+"""Web UI + API: modern dashboard served at /, setup endpoints, and sync triggers.
 
-The page is server-rendered HTML with a meta refresh, so it works without
-assets, JavaScript or a second port. The buttons only queue a request; the
+CLI and watcher stay authoritative. The dashboard buttons queue requests; the
 watcher process is the one that runs the cycle (see runner.py).
 """
 from __future__ import annotations
 
-import html
 import json
 import re
 import time
@@ -30,17 +28,11 @@ from . import (APP_VERSION, DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOUR
                MIN_ALERT_REPEAT_HOURS, MIN_ALERT_STALL_HOURS)
 from . import log_path as default_log_path
 from . import runner
-from .alerts import LABELS as ALERT_LABELS
 from .alerts import _hours as _alert_hours
 from .alerts import alert_summary, send_test_notification
 from .setup import apply_setup
 
-REFRESH_SECONDS = 45
 COMPANION_LOG_NAME = "companion-log.txt"
-
-
-def _esc(value) -> str:
-    return html.escape(str(value if value is not None else ""), quote=True)
 
 
 def overview(cfg: dict) -> dict:
@@ -139,82 +131,6 @@ def watchdog_status() -> dict:
         return {"state": "unavailable", "message": "Google-Fotos-Wächter noch nicht verbunden."}
 
 
-# Deutsche Schreibweise: Punkt als Tausendertrenner, Komma als Dezimaltrenner.
-_DE_DIGITS = str.maketrans({",": ".", ".": ","})
-
-
-def _german(value, decimals: int = 0) -> str:
-    return f"{float(value):,.{decimals}f}".translate(_DE_DIGITS)
-
-
-def _gib(value) -> str:
-    try:
-        return f"{_german(float(value) / 1024**3, 2)} GiB"
-    except (TypeError, ValueError):
-        return "-"
-
-
-def _number(value) -> str:
-    try:
-        return _german(int(value))
-    except (TypeError, ValueError):
-        return "-"
-
-
-def _num(value) -> str:
-    try:
-        return f"{float(value):g}".translate(_DE_DIGITS)
-    except (TypeError, ValueError):
-        return "-"
-
-
-PAGE_STYLE = """
-body{font:15px/1.45 ui-sans-serif,system-ui,sans-serif;margin:0;padding:20px;background:#f6f7f9;color:#1c2024}
-h1{font-size:19px;margin:0 0 4px}
-.sub{color:#6b7480;margin:0 0 18px;font-size:13px}
-h2{font-size:13px;text-transform:uppercase;letter-spacing:.04em;color:#6b7480;margin:22px 0 8px}
-section{background:#fff;border:1px solid #e3e6ea;border-radius:10px;padding:14px 16px;margin-bottom:14px}
-ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:6px 26px}
-li{min-width:120px}
-b{display:block;font-size:22px;font-weight:600}
-span{color:#6b7480;font-size:12px}
-.pill{display:inline-block;padding:2px 9px;border-radius:99px;font-size:12px;background:#e8f0fe;color:#1a56b4}
-.pill.idle{background:#e6f4ea;color:#1e7e34}.pill.busy{background:#fce8e6;color:#b3261e}
-.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
-button{font:inherit;padding:8px 14px;border-radius:8px;border:1px solid #c9ced4;background:#fff;cursor:pointer}
-button.primary{background:#1a56b4;border-color:#1a56b4;color:#fff}
-label{display:block;font-size:12px;color:#6b7480;margin:10px 0 3px}
-input{font:inherit;padding:7px 9px;border:1px solid #c9ced4;border-radius:8px;width:min(460px,100%);box-sizing:border-box}
-.note{font-size:13px;color:#6b7480;margin:8px 0}
-.err{color:#b3261e}.ok{color:#1e7e34}
-.alert-banner{background:#fff4e5;border:2px solid #d97706;border-left-width:8px;color:#7c2d12}
-.alert-banner h2{color:#b45309;margin-top:0}
-.alert-banner ul{display:block;gap:0}
-.alert-banner li{min-width:0;margin:5px 0}
-pre{background:#12161a;color:#d7dde3;padding:12px;border-radius:8px;font-size:12px;overflow:auto;max-height:330px;margin:0;white-space:pre-wrap;word-break:break-word}
-"""
-
-
-SETUP_FIELDS = (
-    ("SourceRoot", "Archiv-Ordner (von hier wird nur kopiert)", True),
-    ("StagingRoot", "Uebergabe-Ordner (Resilio-Freigabe A)", True),
-    ("ControlRoot", "Rueckbeleg-Ordner (Resilio-Freigabe B)", True),
-    ("InboxRoot", "Inbox-Ordner (lokaler Eingang)", False),
-    ("DropboxRoot", "Dropbox-Ordner (leer = kein Import)", False),
-    ("OneDriveRoot", "OneDrive-Ordner (leer = kein Import)", False),
-    ("BatchGiB", "Batch-groesse in GiB (0,25 bis 10)", False),
-    ("StableSeconds", "Stabilitaet in Sekunden", False),
-    ("RescanMinutes", "Grundabgleich alle Minuten", False),
-    ("DeepRescanDays", "Vollabgleich alle Tage", False),
-    ("BackupTimeoutHours", "Abbruch nach Stunden ohne Rueckbeleg (1 bis 720)", False),
-    ("NotifyUrl", "Benachrichtigungs-URL (leer = aus; ntfy, Telegram oder Webhook)", False),
-    ("NotifyToken", "Zugriffstoken fuer Benachrichtigungen (optional)", False),
-    ("VintedGateUrl", "Vinted-Gate-URL (leer = aus; z. B. http://192.168.178.162:8090)", False),
-    ("VintedGateToken", "Token fuer das Vinted-Gate (optional)", False),
-    ("VintedRoot", "Vinted-Ordner (Bind-Mount fuer _eingang/_warteschlange)", False),
-    ("AlertStallHours", "Stillstand melden nach Stunden (1 bis 168)", False),
-    ("AlertRepeatHours", "Erinnerung alle Stunden (0 = keine Wiederholung)", False),
-)
 SETUP_DEFAULTS = {
     "SourceRoot": "/data/archive", "StagingRoot": "/data/staging",
     "ControlRoot": "/data/control", "InboxRoot": "/data/inbox",
@@ -225,162 +141,6 @@ SETUP_DEFAULTS = {
     "AlertRepeatHours": "24",
     "VintedGateUrl": "", "VintedGateToken": "", "VintedRoot": "/data/vinted",
 }
-
-def _alert_banner(info: dict) -> str:
-    summary = info.get("alerts") or {}
-    active = list(summary.get("active") or [])
-    if not active:
-        return ""
-    details = summary.get("details") or {}
-    rows = "".join(
-        f"<li><b>{_esc(ALERT_LABELS.get(kind, kind))}</b>: "
-        f"{_esc((details.get(kind) or {}).get('message') or '')}</li>"
-        for kind in active
-    )
-    hint = ("<p class=\"note\">Aktiviere Benachrichtigungen mit einer NotifyUrl "
-            "in der Einrichtung, damit dieser Alarm auch als Push-Nachricht "
-            "ankommt.</p>" if not summary.get("configured") else "")
-    return (
-        "<section class=\"alert-banner\" role=\"alert\">"
-        "<h2>Warnung: der Upload braucht Aufmerksamkeit</h2>"
-        f"<ul>{rows}</ul>{hint}</section>"
-    )
-
-
-def render_page(info: dict, log_lines=(), message: str = "",
-                message_kind: str = "ok", values: dict | None = None,
-                companion_lines=()) -> str:
-    if info.get("configured"):
-        pending = str(info.get("pending") or "")
-        running = str(info.get("running") or "")
-        if running:
-            state, css = "Laeuft gerade", "busy"
-        elif pending:
-            state, css = ("Vollabgleich eingereiht" if pending == "deep"
-                          else "Sync eingereiht"), "busy"
-        else:
-            state, css = "Bereit", "idle"
-        counters = (
-            f"<li><b>{_number(info.get('catalog_files'))}</b>im Katalog</li>"
-            f"<li><b>{_number(info.get('open_stable'))}</b>offen ({_gib(info.get('open_bytes'))})</li>"
-            f"<li><b>{_number(info.get('staged'))}</b>auf dem Pixel</li>"
-            f"<li><b>{_number(info.get('completed'))}</b>abgeschlossen</li>"
-            f"<li><b>{_gib(info.get('completed_verified_bytes'))}</b>belegt hochgeladen<br>"
-            f"<span>{_number(info.get('completed_verified_count'))} Dateien mit Rückbeleg</span></li>"
-            f"<li><b>{_gib(info.get('completed_assumed_bytes'))}</b>nur angenommen<br>"
-            f"<span>{_number(info.get('completed_assumed_count'))} Dateien ohne Beleg, "
-            f"Archiv-Kopie bleibt</span></li>"
-            f"<li><b>{_gib(info.get('completed_verified_bytes_24h'))}</b>belegt in den letzten 24 h<br>"
-            f"<span>{_gib(info.get('completed_assumed_bytes_24h'))} davon angenommen</span></li>"
-            f"<li><b>{_number(info.get('unverified'))}</b>unbestätigt "
-            f"({_number(info.get('unverified_due'))} retry-bereit)</li>"
-            f"<li><b>{_number(info.get('blocked'))}</b>blockiert</li>"
-        )
-        night = info.get("night")
-        if night:
-            label = "diese Nacht bisher" if night["ongoing"] else "letzte Nacht"
-            counters += (
-                f"<li><b>{_gib(night['receipt_bytes'])}</b>{label} (22–08 Uhr Berlin)<br>"
-                f"<span>{_number(night['receipt_count'])} Dateien mit Pixel-Erfolgsbeleg; "
-                f"{_gib(night['duplicate_bytes'])} Duplikate separat</span></li>"
-            )
-        settings = (
-            f"Grundabgleich: alle {_number(info.get('rescan_minutes'))} min &middot; "
-            f"Vollabgleich: alle {_num(info.get('deep_rescan_days'))} Tage &middot; "
-            f"Stabilitaet: {_number(info.get('stable_seconds'))} s &middot; "
-            f"Batch: {_num(info.get('batch_gib'))} GiB &middot; "
-            f"Abbruch: nach {_num(info.get('backup_timeout_hours'))} h ohne Beleg"
-        )
-        status_section = (
-            f"<section><ul>{counters}</ul>"
-            f"<p class=\"note\">{settings}</p>"
-            "<p class=\"note\">"
-            f"Archiv: {_esc(info.get('archive'))}<br>"
-            f"Ubergabe: {_esc(info.get('staging'))}<br>"
-            f"Rueckbelege: {_esc(info.get('control'))}</p></section>"
-        )
-        actions = (
-            "<section><div class=\"row\">"
-            "<form method=\"post\" action=\"/api/sync\">"
-            "<input type=\"hidden\" name=\"kind\" value=\"sync\">"
-            "<button class=\"primary\" type=\"submit\">Sync jetzt</button></form>"
-            "<form method=\"post\" action=\"/api/sync\">"
-            "<input type=\"hidden\" name=\"kind\" value=\"deep\">"
-            "<button type=\"submit\">Vollabgleich jetzt</button></form>"
-            "<form method=\"post\" action=\"/api/notify/test\">"
-            "<button type=\"submit\">Testmeldung senden</button></form>"
-            "</div></section>"
-        )
-        refresh = f"<meta http-equiv=\"refresh\" content=\"{REFRESH_SECONDS}\">"
-        setup_open = ""
-    else:
-        state, css = _esc(info.get("hint") or "Nicht eingerichtet"), "busy"
-        status_section = actions = refresh = ""
-        setup_open = " open"
-
-    saved = dict(SETUP_DEFAULTS)
-    saved.update({str(k): str(v) for k, v in (info.get("setup") or {}).items()})
-    typed = dict(saved)
-    typed.update({str(k): str(v) for k, v in (values or {}).items()})
-    token_set = bool((info.get("setup") or {}).get("NotifyTokenSet"))
-    vinted_token_set = bool((info.get("setup") or {}).get("VintedGateTokenSet"))
-    field_parts = []
-    for name, label, required in SETUP_FIELDS:
-        req = " required" if required else ""
-        if name in ("NotifyToken", "VintedGateToken"):
-            is_set = token_set if name == "NotifyToken" else vinted_token_set
-            placeholder = (" placeholder=\"Gespeichert (leer lassen zum Beibehalten)\""
-                           if is_set else "")
-            field_parts.append(
-                f"<label>{_esc(label)}</label>"
-                f"<input type=\"password\" name=\"{name}\" value=\"\""
-                f" autocomplete=\"off\"{placeholder}{req}>"
-            )
-        else:
-            field_parts.append(
-                f"<label>{_esc(label)}</label>"
-                f"<input name=\"{name}\" value=\"{_esc(typed.get(name, ''))}\"{req}>"
-            )
-    fields = "".join(field_parts)
-    setup = (
-        "<h2>Einrichtung</h2><section><details" + setup_open + ">"
-        "<summary class=\"note\">Pfade und Groessen setzen (einmalig)</summary>"
-        f"<form method=\"post\" action=\"/api/setup\">{fields}"
-        "<div class=\"row\" style=\"margin-top:14px\">"
-        "<button class=\"primary\" type=\"submit\">Speichern</button></div>"
-        "</form></details></section>"
-    )
-
-    note = f"<p class=\"note {message_kind}\">{_esc(message)}</p>" if message else ""
-    log = "\n".join(str(line) for line in log_lines) or "(noch kein Log)"
-    pixel = ("\n".join(compact_companion(companion_lines))
-             if info.get("configured") and companion_lines else "")
-    important = ("\n".join(compact_companion(
-                     [l for l in companion_lines
-                      if "[FEHLER]" in l or "[PHASE]" in l or "[BEDIENUNGSHILFE]" in l]))
-                 if info.get("configured") and companion_lines else "")
-    pixel_section = (f"<h2>Pixel meldet</h2><section><pre>{_esc(pixel)}</pre></section>"
-                     if pixel else "")
-    if important:
-        pixel_section += (f"<h2>Pixel: Phasen und Fehler</h2>"
-                          f"<section><pre>{_esc(important)}</pre></section>")
-    watchdog = info.get("photos_watchdog") or {}
-    watchdog_section = (f'<h2>Google-Fotos-Wächter</h2><section><p>{_esc(watchdog.get("message"))}</p></section>'
-                        if watchdog else "")
-    return (
-        "<!doctype html><html lang=\"de\"><head><meta charset=\"utf-8\">"
-        f"<title>Pixel Photo Uploader</title>{refresh}"
-        f"<style>{PAGE_STYLE}</style></head><body>"
-        "<h1>Pixel Photo Uploader</h1>"
-        f"<p class=\"sub\">v{_esc(info.get('version'))} &middot; App + Resilio "
-        f"&middot; <span class=\"pill {css}\">{_esc(state)}</span> "
-        "&middot; <a href=\"/dashboard\">Modernes Dashboard öffnen &rarr;</a></p>"
-        f"{_alert_banner(info)}{note}{status_section}{actions}{setup}"
-        f"{watchdog_section}{pixel_section}"
-        "<h2>Letzte Meldungen</h2><section>"
-        f"<pre>{_esc(log)}</pre></section>"
-        "</body></html>"
-    )
 
 
 def handle_setup(values: dict) -> dict:
@@ -466,26 +226,16 @@ def _companion_line(clock: str, text: str, count: int) -> str:
 def create_app() -> "FastAPI":
     app = FastAPI(title=f"Pixel Photo Uploader {APP_VERSION}")
 
-    def _page(message: str = "", kind: str = "ok", values: dict | None = None) -> str:
-        from .config import load_config
-        try:
-            info = overview(load_config())
-        except FileNotFoundError:
-            info = {"version": APP_VERSION, "configured": False}
-        except ValueError as exc:
-            info = {"version": APP_VERSION, "configured": False}
-            message, kind = str(exc), "err"
-        return render_page(info, log_lines=read_log(120), message=message,
-                           message_kind=kind, values=values,
-                           companion_lines=companion_lines(info.get("control")))
-
     @app.get("/", response_class=HTMLResponse)
-    def index() -> str:
-        return _page()
+    def index() -> Response:
+        return HTMLResponse(
+            content=(STATIC_DIR / "dashboard.html").read_text(encoding="utf-8"),
+            headers={"Cache-Control": "no-cache"},
+        )
 
-    @app.get("/dashboard", response_class=HTMLResponse)
-    def dashboard_page() -> str:
-        return (STATIC_DIR / "dashboard.html").read_text(encoding="utf-8")
+    @app.get("/dashboard")
+    def dashboard_page():
+        return RedirectResponse(url="/", status_code=307)
 
     @app.get("/static/{asset}")
     def static_asset(asset: str):
@@ -507,7 +257,7 @@ def create_app() -> "FastAPI":
         result = handle_setup(form)
         if "application/json" in request.headers.get("accept", "").lower():
             return {"ok": bool(result["ok"]), "message": result["message"]}
-        return HTMLResponse(_page(result["message"], result.get("message_kind", "ok"), form))
+        return RedirectResponse(url="/", status_code=303)
 
     @app.post("/api/sync")
     async def sync_now(request: "Request"):
@@ -533,7 +283,7 @@ def create_app() -> "FastAPI":
             kind = "ok" if ok else "err"
         if "application/json" in request.headers.get("accept", "").lower():
             return {"ok": kind == "ok", "message": message}
-        return HTMLResponse(_page(message, kind))
+        return RedirectResponse(url="/", status_code=303)
 
     @app.get("/healthz")
     def healthz() -> dict:
@@ -545,10 +295,21 @@ def create_app() -> "FastAPI":
         try:
             return overview(load_config())
         except FileNotFoundError:
-            return {"version": APP_VERSION, "configured": False,
-                    "hint": "Noch nicht eingerichtet: Seite oeffnen und Einrichtung ausfuellen."}
+            return {
+                "version": APP_VERSION,
+                "configured": False,
+                "hint": "Noch nicht eingerichtet: Seite oeffnen und Einrichtung ausfuellen.",
+                "setup": dict(SETUP_DEFAULTS),
+                "photos_watchdog": watchdog_status(),
+            }
         except ValueError as exc:
-            return {"version": APP_VERSION, "configured": False, "hint": str(exc)}
+            return {
+                "version": APP_VERSION,
+                "configured": False,
+                "hint": str(exc),
+                "setup": dict(SETUP_DEFAULTS),
+                "photos_watchdog": watchdog_status(),
+            }
 
     @app.get("/api/dashboard")
     def api_dashboard() -> dict:
