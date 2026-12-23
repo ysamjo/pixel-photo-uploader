@@ -20,7 +20,8 @@ from . import config_path
 from .config import DEFAULTS, _validate_roots, ensure_state_dir, save_config_atomic
 from .util import clamp, write_log
 
-ROOTS = ("DropboxRoot", "OneDriveRoot", "InboxRoot", "SourceRoot", "StagingRoot", "ControlRoot")
+ROOTS = ("DropboxRoot", "OneDriveRoot", "ScreenshotsRoot", "InboxRoot", "SourceRoot",
+         "StagingRoot", "ControlRoot")
 
 
 def _folder(values: dict, name: str) -> str:
@@ -149,6 +150,7 @@ def apply_setup(values: dict) -> dict:
         "ImportEnabled": has_clouds and has_inbox,
         "DropboxRoot": folders["DropboxRoot"],
         "OneDriveRoot": folders["OneDriveRoot"],
+        "ScreenshotsRoot": folders["ScreenshotsRoot"],
         "InboxRoot": folders["InboxRoot"],
         "SourceRoot": folders["SourceRoot"], "StagingRoot": folders["StagingRoot"],
         "ControlRoot": folders["ControlRoot"],

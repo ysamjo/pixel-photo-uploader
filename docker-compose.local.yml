@@ -10,7 +10,7 @@ name: pixel-photo-uploader-local
 services:
   server:
     build: .
-    image: pixel-photo-uploader:3.4.1
+    image: pixel-photo-uploader:3.5.0
     restart: unless-stopped
     ports:
       - "8000:8000"
@@ -29,12 +29,13 @@ services:
       - ./data/state:/data/state
       - ./data/dropbox:/data/dropbox
       - ./data/onedrive:/data/onedrive
+      - ./data/onedrive-screenshots:/data/onedrive-screenshots
       - ./data/inbox:/data/inbox
       - ./data/vinted:/data/vinted
 
   watcher:
     build: .
-    image: pixel-photo-uploader:3.4.1
+    image: pixel-photo-uploader:3.5.0
     restart: unless-stopped
     command: ["python", "-m", "app.cli", "watch", "--poll-seconds", "60"]
     healthcheck:
@@ -52,5 +53,6 @@ services:
       - ./data/state:/data/state
       - ./data/dropbox:/data/dropbox
       - ./data/onedrive:/data/onedrive
+      - ./data/onedrive-screenshots:/data/onedrive-screenshots
       - ./data/inbox:/data/inbox
       - ./data/vinted:/data/vinted

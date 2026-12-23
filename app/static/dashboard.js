@@ -23,6 +23,7 @@
     "InboxRoot",
     "DropboxRoot",
     "OneDriveRoot",
+    "ScreenshotsRoot",
     "BatchGiB",
     "StableSeconds",
     "RescanMinutes",

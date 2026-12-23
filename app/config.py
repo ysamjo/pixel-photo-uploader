@@ -23,6 +23,9 @@ DEFAULTS: dict = {
     "ImportEnabled": False,
     "DropboxRoot": "",
     "OneDriveRoot": "",
+    # Ziel fuer Screenshots/Memes (leer = wie bisher in die Inbox-Unterordner).
+    # Muss ausserhalb von Sweep-Wurzel und Archiv liegen, sonst Import-Loop.
+    "ScreenshotsRoot": "",
     "InboxRoot": "",
     "SourceRoot": "",
     "BatchGiB": 5.0,
@@ -63,7 +66,7 @@ def _validate_roots(cfg: dict) -> None:
             raise ValueError(
                 f"{name} is empty while the config expects it. Re-run 'setup'.")
         roots[name] = Path(raw).expanduser().resolve()
-    for opt in ("DropboxRoot", "OneDriveRoot"):
+    for opt in ("DropboxRoot", "OneDriveRoot", "ScreenshotsRoot"):
         raw = str(cfg.get(opt, "")).strip()
         if raw:
             roots[opt] = Path(raw).expanduser().resolve()

@@ -206,6 +206,19 @@ def run_import(cfg: dict) -> dict:
         if not p.is_dir():
             raise FileNotFoundError(f"Import folder not reachable: {p}")
 
+    # Optionales Ziel fuer Screenshots (z. B. der OneDrive-Screenshots-Ordner).
+    # Nicht erreichbar -> Screenshots bleiben wie bisher in inbox/Screenshots.
+    screenshots_root: Path | None = None
+    raw_shots = str(cfg.get("ScreenshotsRoot") or "").strip()
+    if raw_shots:
+        screenshots_root = Path(raw_shots)
+        try:
+            screenshots_root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            write_log(f"Screenshots-Ziel {screenshots_root} nicht nutzbar ({exc}); "
+                      f"Screenshots bleiben in der Inbox", "WARN")
+            screenshots_root = None
+
     cloud_sources: list[tuple[Path, str]] = []
     if cfg.get("DropboxRoot"):
         cloud_sources.append((Path(str(cfg["DropboxRoot"])), "Dropbox"))
@@ -285,7 +298,9 @@ def run_import(cfg: dict) -> dict:
             if gate and gate.get("failed"):
                 write_log(f"Vinted-Gate nicht erreichbar, {f.name} ins Archiv: "
                           f"{gate.get('reason')}", "WARN")
-            if category in ("Screenshots", "Memes"):
+            if category == "Screenshots" and screenshots_root is not None:
+                dest_folder = screenshots_root
+            elif category in ("Screenshots", "Memes"):
                 dest_folder = inbox / category
             else:
                 dest_folder = archive / month

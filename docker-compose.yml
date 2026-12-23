@@ -11,7 +11,7 @@ name: pixel-photo-uploader
 
 services:
   server:
-    image: pixel-photo-uploader:3.4.1
+    image: pixel-photo-uploader:3.5.0
     restart: unless-stopped
     command: ["uvicorn", "app.server:app", "--host", "0.0.0.0", "--port", "8000"]
     healthcheck:
@@ -38,6 +38,8 @@ services:
       # Cloud-Eingaenge (Dropbox + OneDrive) und lokaler Eingang:
       - /media/dropbox_2291ae2a1687/Kamera-Uploads:/data/dropbox
       - /media/onedrive_d34754613dec/Bilder/Eigene Aufnahmen:/data/onedrive
+      # Eigener Screenshots-Ordner (Ziel fuer Screenshot/Meme-Erkennung statt der Inbox).
+      - /media/onedrive_d34754613dec/Screenshots:/data/onedrive-screenshots
       - /DATA/Media/Photos/_eingang-inbox:/data/inbox
       # Vinted-Gate (vinted-kleidung): _eingang/, _warteschlange/ und Artikelordner.
       - /media/Data_1/Vinted:/data/vinted
@@ -50,7 +52,7 @@ services:
       # - /media/Altbestand:/data/archive/Altbestand:ro
 
   watcher:
-    image: pixel-photo-uploader:3.4.1
+    image: pixel-photo-uploader:3.5.0
     restart: unless-stopped
     command: ["python", "-m", "app.cli", "watch", "--poll-seconds", "60"]
     healthcheck:
@@ -69,6 +71,8 @@ services:
       - /DATA/AppData/pixel-photo-uploader/state:/data/state
       - /media/dropbox_2291ae2a1687/Kamera-Uploads:/data/dropbox
       - /media/onedrive_d34754613dec/Bilder/Eigene Aufnahmen:/data/onedrive
+      # Eigener Screenshots-Ordner (Ziel fuer Screenshot/Meme-Erkennung statt der Inbox).
+      - /media/onedrive_d34754613dec/Screenshots:/data/onedrive-screenshots
       - /DATA/Media/Photos/_eingang-inbox:/data/inbox
       # Vinted-Gate (vinted-kleidung): _eingang/, _warteschlange/ und Artikelordner.
       - /media/Data_1/Vinted:/data/vinted
@@ -77,7 +81,7 @@ services:
       # - /media/Altbestand:/data/archive/Altbestand:ro
 
   photos-watchdog:
-    image: pixel-photo-uploader:3.4.1
+    image: pixel-photo-uploader:3.5.0
     restart: unless-stopped
     command: ["python", "-m", "app.photos_watchdog", "--device", "192.168.178.53:5555", "--allow-restart"]
     healthcheck:
@@ -114,7 +118,7 @@ x-casaos:
   architectures:
     - amd64
     - arm64
-  version: "3.4.1"
+  version: "3.5.0"
   update_at: "2026-12-21"
   release_notes:
     en_US: "Vinted gate: inbox photos classified as Archive (still images only) are checked at POST VintedGateUrl/gate (8 s timeout, fail-open to archive). vinted -> /data/vinted/_eingang/YYYY.MM, review -> _eingang/_pruefung, HTTP 503 defer -> _warteschlange/YYYY.MM for automatic retry; new settings VintedGateUrl, VintedGateToken, VintedRoot."

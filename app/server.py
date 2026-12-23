@@ -57,6 +57,7 @@ def overview(cfg: dict) -> dict:
     setup = {
         "DropboxRoot": str(cfg.get("DropboxRoot", "")),
         "OneDriveRoot": str(cfg.get("OneDriveRoot", "")),
+        "ScreenshotsRoot": str(cfg.get("ScreenshotsRoot", "") or ""),
         "InboxRoot": str(cfg.get("InboxRoot", "")),
         "SourceRoot": str(cfg.get("SourceRoot", "")),
         "StagingRoot": str(cfg.get("StagingRoot", "")),
@@ -135,6 +136,7 @@ SETUP_DEFAULTS = {
     "SourceRoot": "/data/archive", "StagingRoot": "/data/staging",
     "ControlRoot": "/data/control", "InboxRoot": "/data/inbox",
     "DropboxRoot": "/data/dropbox", "OneDriveRoot": "/data/onedrive",
+    "ScreenshotsRoot": "",
     "BatchGiB": "5", "StableSeconds": "120", "RescanMinutes": "360",
     "DeepRescanDays": "7", "BackupTimeoutHours": "24",
     "NotifyUrl": "", "NotifyToken": "", "AlertStallHours": "6",
