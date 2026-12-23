@@ -48,10 +48,10 @@ def test_gate_contract_multipart_file_field(monkeypatch, tmp_path):
     monkeypatch.setattr(vinted_gate.urllib.request, "urlopen", fake_urlopen)
     img = tmp_path / "bild.jpg"
     img.write_bytes(b"jpeg-bytes")
-    result = vinted_gate.check_image("http://192.168.178.162:8090/", img, token="geheim")
+    result = vinted_gate.check_image("http://192.168.178.162:8091/", img, token="geheim")
     assert result["action"] == "vinted"
     assert result["gate"]["kind"] == "front"
-    assert seen["url"] == "http://192.168.178.162:8090/gate"
+    assert seen["url"] == "http://192.168.178.162:8091/gate"
     assert seen["timeout"] == 8.0
     assert seen["headers"].get("X-vk-token") == "geheim"
     assert b'name="file"; filename="bild.jpg"' in seen["body"]
@@ -136,7 +136,7 @@ def _cfg(tmp_path, monkeypatch):
     cfg.update({
         "ImportEnabled": True, "InboxRoot": str(tmp_path / "inbox"),
         "SourceRoot": str(tmp_path / "archive"), "StableMinutes": 0,
-        "VintedGateUrl": "http://192.168.178.162:8090",
+        "VintedGateUrl": "http://192.168.178.162:8091",
         "VintedRoot": str(tmp_path / "vinted"),
     })
     save_config_atomic(cfg)
