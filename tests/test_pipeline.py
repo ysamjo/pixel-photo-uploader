@@ -4,7 +4,7 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from app import log_path, pipeline
+from app import log_path, media, pipeline
 from app.config import DEFAULTS, save_config_atomic
 
 
@@ -12,6 +12,7 @@ def _roots(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
     monkeypatch.setenv("PPU_STATE_DIR", str(state))
+    monkeypatch.setattr(media, "_exiftool_date", lambda _path: None)
     for name in ("dropbox", "inbox", "archive"):
         (tmp_path / name).mkdir()
     cfg = dict(DEFAULTS)

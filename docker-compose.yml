@@ -11,7 +11,7 @@ name: pixel-photo-uploader
 
 services:
   server:
-    image: pixel-photo-uploader:3.5.0
+    image: pixel-photo-uploader:3.5.1
     restart: unless-stopped
     command: ["uvicorn", "app.server:app", "--host", "0.0.0.0", "--port", "8000"]
     healthcheck:
@@ -25,6 +25,7 @@ services:
         published: "8088"
         protocol: tcp
     environment:
+      TZ: Europe/Berlin
       PPU_STATE_DIR: /data/state
     volumes:
       # Archiv: hierher wird nur sortiert, daraus wird nur kopiert.
@@ -52,7 +53,7 @@ services:
       # - /media/Altbestand:/data/archive/Altbestand:ro
 
   watcher:
-    image: pixel-photo-uploader:3.5.0
+    image: pixel-photo-uploader:3.5.1
     restart: unless-stopped
     command: ["python", "-m", "app.cli", "watch", "--poll-seconds", "60"]
     healthcheck:
@@ -62,6 +63,7 @@ services:
       retries: 3
       start_period: 120s
     environment:
+      TZ: Europe/Berlin
       PPU_STATE_DIR: /data/state
     volumes:
       - /media/Data_1/Pictures:/data/archive
@@ -81,7 +83,7 @@ services:
       # - /media/Altbestand:/data/archive/Altbestand:ro
 
   photos-watchdog:
-    image: pixel-photo-uploader:3.5.0
+    image: pixel-photo-uploader:3.5.1
     restart: unless-stopped
     command: ["python", "-m", "app.photos_watchdog", "--device", "192.168.178.53:5555", "--allow-restart"]
     healthcheck:
@@ -91,6 +93,7 @@ services:
       retries: 3
       start_period: 120s
     environment:
+      TZ: Europe/Berlin
       PPU_STATE_DIR: /data/state
     volumes:
       - /DATA/AppData/pixel-photo-uploader/state:/data/state
@@ -118,11 +121,11 @@ x-casaos:
   architectures:
     - amd64
     - arm64
-  version: "3.5.0"
-  update_at: "2026-12-21"
+  version: "3.5.1"
+  update_at: "2026-12-23"
   release_notes:
-    en_US: "Vinted gate: inbox photos classified as Archive (still images only) are checked at POST VintedGateUrl/gate (8 s timeout, fail-open to archive). vinted -> /data/vinted/_eingang/YYYY.MM, review -> _eingang/_pruefung, HTTP 503 defer -> _warteschlange/YYYY.MM for automatic retry; new settings VintedGateUrl, VintedGateToken, VintedRoot."
-    de_DE: "Vinted-Gate: Inbox-Fotos mit Kategorie Archive (nur Standbilder) werden per POST VintedGateUrl/gate geprüft (8 s Timeout, fail-open ins Archiv). vinted -> /data/vinted/_eingang/JJJJ.MM, review -> _eingang/_pruefung, HTTP 503 defer -> _warteschlange/JJJJ.MM fuer automatisches Nachholen; neue Einstellungen VintedGateUrl, VintedGateToken, VintedRoot."
+    en_US: "Fix EXIF date sorting: read Pillow Exif Sub-IFD (DateTimeOriginal/DateTimeDigitized), add exiftool fallback for HEIC/RAW/video metadata with QuickTimeUTC conversion, and set TZ=Europe/Berlin on all containers."
+    de_DE: "EXIF-Datums-Sortierung behoben: Pillow Exif-Sub-IFD (DateTimeOriginal/DateTimeDigitized) auslesen, exiftool-Fallback für HEIC/RAW/Video-Metadaten inkl. QuickTimeUTC-Umrechnung und TZ=Europe/Berlin in allen Containern."
   website: https://github.com/ysamjo/pixel-photo-uploader
   repo: https://github.com/ysamjo/pixel-photo-uploader
   support: https://github.com/ysamjo/pixel-photo-uploader/issues

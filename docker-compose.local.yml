@@ -10,7 +10,7 @@ name: pixel-photo-uploader-local
 services:
   server:
     build: .
-    image: pixel-photo-uploader:3.5.0
+    image: pixel-photo-uploader:3.5.1
     restart: unless-stopped
     ports:
       - "8000:8000"
@@ -21,6 +21,7 @@ services:
       retries: 3
       start_period: 30s
     environment:
+      TZ: Europe/Berlin
       PPU_STATE_DIR: /data/state
     volumes:
       - ./data/archive:/data/archive
@@ -35,7 +36,7 @@ services:
 
   watcher:
     build: .
-    image: pixel-photo-uploader:3.5.0
+    image: pixel-photo-uploader:3.5.1
     restart: unless-stopped
     command: ["python", "-m", "app.cli", "watch", "--poll-seconds", "60"]
     healthcheck:
@@ -45,6 +46,7 @@ services:
       retries: 3
       start_period: 120s
     environment:
+      TZ: Europe/Berlin
       PPU_STATE_DIR: /data/state
     volumes:
       - ./data/archive:/data/archive

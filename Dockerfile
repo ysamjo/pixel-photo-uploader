@@ -2,9 +2,12 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    TZ=Europe/Berlin \
     PPU_STATE_DIR=/data/state
 
-RUN apt-get update && apt-get install -y --no-install-recommends adb \
+RUN apt-get update && apt-get install -y --no-install-recommends adb libimage-exiftool-perl tzdata \
+    && ln -snf "/usr/share/zoneinfo/${TZ}" /etc/localtime \
+    && echo "${TZ}" > /etc/timezone \
     && rm -rf /var/lib/apt/lists/*
 
 # umbrelOS runs the containers as uid/gid 1000 and owns the bind mounts.
