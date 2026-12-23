@@ -276,18 +276,26 @@ def run_import(cfg: dict) -> dict:
                 gate_url, candidates, token=gate_token,
                 on_progress=lambda _p: touch_heartbeat("sort:inbox"))
     for f, category in inbox_items:
-        month = media_date(f).strftime("%Y.%m")
+        touch_heartbeat("sort:inbox")
+        month: str | None = None
+
+        def _month() -> str:
+            nonlocal month
+            if month is None:
+                month = media_date(f).strftime("%Y.%m")
+            return month
+
         gate = gate_results.get(f)
         action = str(gate.get("action") or "") if gate else ""
         result = dest = None
         handled = False
         if action in ("vinted", "review", "defer"):
             if action == "vinted":
-                dest_folder = vinted_root / "_eingang" / month
+                dest_folder = vinted_root / "_eingang" / _month()
             elif action == "review":
                 dest_folder = vinted_root / "_eingang" / "_pruefung"
             else:
-                dest_folder = vinted_root / str(gate.get("defer_dir") or "_warteschlange") / month
+                dest_folder = vinted_root / str(gate.get("defer_dir") or "_warteschlange") / _month()
             try:
                 result, dest = move_vinted_file(f, dest_folder, f"Vinted: {action}", index)
                 handled = True
@@ -303,7 +311,7 @@ def run_import(cfg: dict) -> dict:
             elif category in ("Screenshots", "Memes"):
                 dest_folder = inbox / category
             else:
-                dest_folder = archive / month
+                dest_folder = archive / _month()
             result, dest = move_media_file(f, dest_folder, f"Sort: {category}", index)
         if result == "Moved":
             moved += 1

@@ -194,3 +194,16 @@ def test_compose_versionen_entsprechen_app_version(compose, casaos):
     lokal = _load(COMPOSE_LOCAL)
     for dienst in lokal["services"].values():
         assert dienst["image"] == expected_image
+
+
+def test_tz_und_exiftool_sind_im_container_konfiguriert(compose, dockerfile):
+    assert "TZ=Europe/Berlin" in dockerfile
+    assert "libimage-exiftool-perl" in dockerfile
+    assert "tzdata" in dockerfile
+    for name, service in compose["services"].items():
+        env = service.get("environment") or {}
+        assert env.get("TZ") == "Europe/Berlin", f"{name}: TZ fehlt"
+    lokal = _load(COMPOSE_LOCAL)
+    for name, service in lokal["services"].items():
+        env = service.get("environment") or {}
+        assert env.get("TZ") == "Europe/Berlin", f"local {name}: TZ fehlt"
