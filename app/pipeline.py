@@ -8,8 +8,10 @@ from __future__ import annotations
 import errno
 import os
 import shutil
+import subprocess
+import sys
+import tempfile
 import time
-from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -188,13 +190,97 @@ def move_vinted_file(source: Path, folder: Path, reason: str,
     return ("Moved", dest)
 
 
-def _walk_cloud_files(folder: Path, phase: str) -> Iterator[Path]:
-    """Yield files incrementally without materializing huge cloud trees up front."""
-    for root, dirs, files in os.walk(folder):
-        touch_heartbeat(phase)
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIR_NAMES)
-        for fname in sorted(files):
-            yield Path(root) / fname
+CLOUD_SWEEP_TIMEOUT_SECONDS = 60.0
+_CLOUD_WAIT_SLICE_SECONDS = 5.0
+_ACTIVE_CLOUD_PROCS: dict[str, subprocess.Popen[bytes]] = {}
+_CLOUD_LIST_SCRIPT = (
+    "import os, stat, sys\n"
+    "root = sys.argv[1]\n"
+    "skip = set(sys.argv[2:])\n"
+    "try:\n"
+    "    st = os.stat(root)\n"
+    "except FileNotFoundError:\n"
+    "    sys.exit(2)\n"
+    "except OSError as exc:\n"
+    "    sys.stderr.write(f'{exc}\\n')\n"
+    "    sys.exit(3)\n"
+    "if not stat.S_ISDIR(st.st_mode):\n"
+    "    sys.exit(2)\n"
+    "for cur, dirs, files in os.walk(root):\n"
+    "    dirs[:] = sorted(d for d in dirs if d not in skip)\n"
+    "    for name in sorted(files):\n"
+    "        sys.stdout.buffer.write(os.fsencode(os.path.join(cur, name)) + b'\\0')\n"
+)
+
+
+def _list_cloud_files(folder: Path, name: str, phase: str,
+                      timeout: float | None = None) -> list[Path] | None:
+    """List cloud files in a guarded subprocess so hung FUSE mounts cannot stall the watcher."""
+    limit = max(0.05, float(CLOUD_SWEEP_TIMEOUT_SECONDS if timeout is None else timeout))
+    for stale_key, stale_proc in list(_ACTIVE_CLOUD_PROCS.items()):
+        if stale_proc.poll() is not None:
+            _ACTIVE_CLOUD_PROCS.pop(stale_key, None)
+
+    key = str(folder)
+    prev = _ACTIVE_CLOUD_PROCS.get(key)
+    if prev is not None:
+        write_log(f"{name}-Listing haengt noch (PID {prev.pid}); ueberspringe diesen Lauf.", "WARN")
+        return None
+
+    cmd = [sys.executable, "-c", _CLOUD_LIST_SCRIPT, key, *sorted(SKIP_DIR_NAMES)]
+    deadline = time.monotonic() + limit
+    with tempfile.TemporaryFile() as out_file, tempfile.TemporaryFile() as err_file:
+        proc = subprocess.Popen(
+            cmd, stdout=out_file, stderr=err_file, stdin=subprocess.DEVNULL,
+        )
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    proc.kill()
+                    try:
+                        proc.wait(timeout=2.0)
+                    except subprocess.TimeoutExpired:
+                        pass
+                    if proc.poll() is None:
+                        _ACTIVE_CLOUD_PROCS[key] = proc
+                    write_log(
+                        f"{name}-Listing dauerte laenger als {limit:.0f}s "
+                        f"(PID {proc.pid}); ueberspringe diesen Lauf.",
+                        "WARN",
+                    )
+                    return None
+                try:
+                    rc = proc.wait(timeout=min(_CLOUD_WAIT_SLICE_SECONDS, remaining))
+                    break
+                except subprocess.TimeoutExpired:
+                    touch_heartbeat(phase)
+        except BaseException:
+            proc.kill()
+            try:
+                proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                pass
+            if proc.poll() is None:
+                _ACTIVE_CLOUD_PROCS[key] = proc
+            raise
+
+        if rc == 2:
+            raise FileNotFoundError(f"Import folder not reachable: {folder}")
+        if rc != 0:
+            err_file.seek(0)
+            detail = err_file.read(400).decode("utf-8", errors="replace").strip()
+            write_log(
+                f"{name}-Listing fehlgeschlagen (Exit {rc}): {detail or 'ohne Detail'}; "
+                "ueberspringe diesen Lauf.",
+                "WARN",
+            )
+            return None
+        out_file.seek(0)
+        raw = out_file.read()
+        if not raw:
+            return []
+        return [Path(os.fsdecode(part)) for part in raw.split(b"\0") if part]
 
 
 def run_import(cfg: dict) -> dict:
@@ -225,10 +311,6 @@ def run_import(cfg: dict) -> dict:
     if cfg.get("OneDriveRoot"):
         cloud_sources.append((Path(str(cfg["OneDriveRoot"])), "OneDrive"))
 
-    for p, name in cloud_sources:
-        if not p.is_dir():
-            raise FileNotFoundError(f"Import folder not reachable: {p}")
-
     stable_before = datetime.now(timezone.utc) - timedelta(
         minutes=float(cfg.get("StableMinutes", 2.0)))
     moved, dups = 0, 0
@@ -236,12 +318,21 @@ def run_import(cfg: dict) -> dict:
     sweep_seconds = 0.0
     index = _DestinationIndex()
 
+    listed_sources: list[tuple[str, list[Path] | None]] = []
     for folder, name in cloud_sources:
         write_log(f"Importing stable media from {name} to inbox ...")
         phase = f"import:{name}"
         touch_heartbeat(phase)
         sweep_started = time.monotonic()
-        for f in _walk_cloud_files(folder, phase):
+        listed_sources.append((name, _list_cloud_files(folder, name, phase)))
+        sweep_seconds += time.monotonic() - sweep_started
+
+    for name, files in listed_sources:
+        if files is None:
+            continue
+        phase = f"import:{name}"
+        sweep_started = time.monotonic()
+        for f in files:
             touch_heartbeat(phase)
             if not f.is_file() or f.is_symlink() or not is_supported_media(f):
                 continue

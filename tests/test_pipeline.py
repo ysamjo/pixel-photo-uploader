@@ -4,6 +4,8 @@ import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from app import log_path, media, pipeline
 from app.config import DEFAULTS, save_config_atomic
 
@@ -150,3 +152,123 @@ def test_import_sweeps_onedrive_and_dropbox(tmp_path, monkeypatch):
     text = log_path().read_text(encoding="utf-8")
     assert "Dropbox sweep" in text and "OneDrive sweep" in text and "sorting" in text
     assert not db_pic.exists() and not od_pic.exists()
+
+
+def test_cloud_sweep_timeout_skips_hung_source_without_blocking(tmp_path, monkeypatch):
+    cfg = _roots(tmp_path, monkeypatch)
+    onedrive = tmp_path / "onedrive"
+    onedrive.mkdir()
+    cfg["OneDriveRoot"] = str(onedrive)
+    save_config_atomic(cfg)
+
+    db_pic = Path(cfg["DropboxRoot"]) / "IMG_20260901_100000.jpg"
+    db_pic.write_bytes(b"1" * 12)
+    _old_mtime(db_pic)
+    od_pic = onedrive / "IMG_20260902_100000.jpg"
+    od_pic.write_bytes(b"2" * 12)
+    _old_mtime(od_pic)
+
+    monkeypatch.setattr(pipeline, "CLOUD_SWEEP_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(
+        pipeline,
+        "_CLOUD_LIST_SCRIPT",
+        "import os, sys, time\n"
+        "if sys.argv[1] == " + repr(str(onedrive)) + ":\n"
+        "    time.sleep(5)\n"
+        "for cur, dirs, files in os.walk(sys.argv[1]):\n"
+        "    for name in sorted(files):\n"
+        "        sys.stdout.buffer.write(os.fsencode(os.path.join(cur, name)) + b'\\0')\n",
+    )
+
+    result = pipeline.run_import(cfg)
+    assert result["moved"] == 2  # Dropbox moved to inbox and archive
+    assert not db_pic.exists()
+    assert od_pic.exists()
+    text = log_path().read_text(encoding="utf-8")
+    assert "OneDrive-Listing dauerte laenger als" in text
+
+
+def test_cloud_sweep_missing_dir_raises_file_not_found(tmp_path, monkeypatch):
+    cfg = _roots(tmp_path, monkeypatch)
+    cfg["OneDriveRoot"] = str(tmp_path / "does-not-exist")
+    save_config_atomic(cfg)
+
+    with pytest.raises(FileNotFoundError, match="does-not-exist"):
+        pipeline.run_import(cfg)
+
+
+def test_cloud_sweep_nonzero_exit_logs_warn_and_returns_none(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setenv("PPU_STATE_DIR", str(state))
+    folder = tmp_path / "onedrive"
+    folder.mkdir()
+    monkeypatch.setattr(
+        pipeline,
+        "_CLOUD_LIST_SCRIPT",
+        "import sys\nsys.stderr.write('Transport endpoint is not connected\\n')\nsys.exit(3)\n",
+    )
+
+    assert pipeline._list_cloud_files(folder, "OneDrive", "import:OneDrive") is None
+    text = log_path().read_text(encoding="utf-8")
+    assert "Exit 3" in text
+    assert "Transport endpoint is not connected" in text
+
+
+def test_cloud_sweep_skips_when_previous_child_still_alive(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setenv("PPU_STATE_DIR", str(state))
+    folder = tmp_path / "onedrive"
+    folder.mkdir()
+
+    class _AliveProc:
+        pid = 424242
+
+        def poll(self):
+            return None
+
+    key = str(folder)
+    pipeline._ACTIVE_CLOUD_PROCS[key] = _AliveProc()  # type: ignore[assignment]
+    try:
+        assert pipeline._list_cloud_files(folder, "OneDrive", "import:OneDrive") is None
+        assert "PID 424242" in log_path().read_text(encoding="utf-8")
+    finally:
+        pipeline._ACTIVE_CLOUD_PROCS.pop(key, None)
+
+
+def test_cloud_sweep_recovers_after_previous_child_exits(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setenv("PPU_STATE_DIR", str(state))
+    folder = tmp_path / "onedrive"
+    folder.mkdir()
+    pic = folder / "IMG_20260903_100000.jpg"
+    pic.write_bytes(b"ok")
+
+    class _ExitedProc:
+        pid = 424243
+
+        def poll(self):
+            return 0
+
+    key = str(folder)
+    pipeline._ACTIVE_CLOUD_PROCS[key] = _ExitedProc()  # type: ignore[assignment]
+    files = pipeline._list_cloud_files(folder, "OneDrive", "import:OneDrive")
+    assert files == [pic]
+    assert key not in pipeline._ACTIVE_CLOUD_PROCS
+
+
+def test_cloud_sweep_handles_spaces_and_skips_sync_dirs(tmp_path, monkeypatch):
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setenv("PPU_STATE_DIR", str(state))
+    folder = tmp_path / "cloud"
+    (folder / "sub dir").mkdir(parents=True)
+    (folder / ".sync").mkdir()
+    good = folder / "sub dir" / "Urlaub Foto 2026.jpg"
+    good.write_bytes(b"ok")
+    (folder / ".sync" / "skip.jpg").write_bytes(b"no")
+
+    files = pipeline._list_cloud_files(folder, "OneDrive", "import:OneDrive")
+    assert files == [good]
