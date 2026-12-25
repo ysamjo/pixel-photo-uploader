@@ -23,6 +23,7 @@ MAX_HISTORY = 20
 MAX_LOG_LINES = 40
 ALLOWED_COMMANDS = {
     "diagnose": "Diagnose abrufen",
+    "pull_now": "Batches jetzt abrufen",
     "clear_archive": "Resilio-Papierkorb leeren",
     "restart_photos": "Google Fotos neu starten",
     "reset_error": "Fehler zurücksetzen",

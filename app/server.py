@@ -5,6 +5,7 @@ watcher process is the one that runs the cycle (see runner.py).
 """
 from __future__ import annotations
 
+import hmac
 import json
 import re
 import time
@@ -13,9 +14,10 @@ from urllib.parse import parse_qs
 
 try:
     from fastapi import FastAPI, HTTPException, Request
-    from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
+    from fastapi.responses import (FileResponse, HTMLResponse, PlainTextResponse,
+                                   RedirectResponse, Response)
 except ImportError:  # pragma: no cover
-    FastAPI = HTTPException = Request = Response = None  # type: ignore
+    FastAPI = HTTPException = Request = Response = FileResponse = None  # type: ignore
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 STATIC_ASSETS = {
@@ -27,7 +29,7 @@ from . import (APP_VERSION, DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOUR
                MAX_ALERT_REPEAT_HOURS, MAX_ALERT_STALL_HOURS,
                MIN_ALERT_REPEAT_HOURS, MIN_ALERT_STALL_HOURS)
 from . import log_path as default_log_path
-from . import runner
+from . import runner, state_root
 from .alerts import _hours as _alert_hours
 from .alerts import alert_summary, send_test_notification
 from .setup import apply_setup
@@ -55,6 +57,9 @@ def overview(cfg: dict) -> dict:
                    and str(e.get("Fingerprint", "")).lower() not in unverified]
     stable_seconds = int(float(cfg.get("StableMinutes", 2.0)) * 60)
     setup = {
+        "TransportMode": str(cfg.get("TransportMode", "App") or "App"),
+        "CompanionToken": "",
+        "CompanionTokenSet": bool(str(cfg.get("CompanionToken", "") or "").strip()),
         "DropboxRoot": str(cfg.get("DropboxRoot", "")),
         "OneDriveRoot": str(cfg.get("OneDriveRoot", "")),
         "ScreenshotsRoot": str(cfg.get("ScreenshotsRoot", "") or ""),
@@ -82,6 +87,7 @@ def overview(cfg: dict) -> dict:
     return {
         "version": APP_VERSION,
         "configured": True,
+        "transport_mode": setup["TransportMode"],
         "archive": setup["SourceRoot"],
         "staging": setup["StagingRoot"],
         "control": setup["ControlRoot"],
@@ -133,6 +139,7 @@ def watchdog_status() -> dict:
 
 
 SETUP_DEFAULTS = {
+    "TransportMode": "App", "CompanionToken": "",
     "SourceRoot": "/data/archive", "StagingRoot": "/data/staging",
     "ControlRoot": "/data/control", "InboxRoot": "/data/inbox",
     "DropboxRoot": "/data/dropbox", "OneDriveRoot": "/data/onedrive",
@@ -223,6 +230,76 @@ def _companion_line(clock: str, text: str, count: int) -> str:
     head = f"{clock}  " if clock else ""
     tail = f"  (x {count})" if count > 1 else ""
     return f"{head}{text}{tail}"
+
+
+_RECEIPT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
+_APK_SEMVER_RE = re.compile(r"^PixelPhotoCompanion-v?(\d+)\.(\d+)\.(\d+).*\.apk$")
+_MAX_RECEIPT_BYTES = 262144
+_MAX_RECEIPT_LIST_LEN = 5000
+_MAX_RECEIPT_PATH_LEN = 1024
+
+
+def _check_companion_token(request: "Request", cfg: dict | None) -> None:
+    token = str((cfg or {}).get("CompanionToken", "") or "").strip()
+    if token:
+        supplied = request.headers.get("x-ppu-token", "")
+        if not hmac.compare_digest(supplied, token):
+            raise HTTPException(status_code=401, detail="Ungültiges Companion-Token")
+
+
+def _load_cfg_for_endpoint() -> dict:
+    from .config import load_config
+    try:
+        return load_config()
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+
+def _load_cfg_or_none() -> dict | None:
+    from .config import load_config
+    try:
+        return load_config()
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def _validate_receipt_paths(payload: dict, field: str) -> list[str]:
+    val = payload.get(field, [])
+    if not isinstance(val, list) or len(val) > _MAX_RECEIPT_LIST_LEN:
+        raise HTTPException(status_code=400, detail=f"Ungültiges Feld: {field}")
+    out: list[str] = []
+    for item in val:
+        if not isinstance(item, str) or len(item) > _MAX_RECEIPT_PATH_LEN:
+            raise HTTPException(status_code=400, detail=f"Ungültiger Eintrag in {field}")
+        out.append(item)
+    return out
+
+
+def _find_latest_apk(cfg: dict | None) -> Path | None:
+    candidates: list[Path] = [state_root() / "apk", Path("/data/pixelsync")]
+    control_raw = str((cfg or {}).get("ControlRoot", "") or "").strip()
+    if control_raw:
+        candidates.append(Path(control_raw))
+    best_key: tuple[int, int, int, int] | None = None
+    best_path: Path | None = None
+    for directory in candidates:
+        if not directory.is_dir():
+            continue
+        try:
+            for item in directory.iterdir():
+                if not item.is_file():
+                    continue
+                m = _APK_SEMVER_RE.match(item.name)
+                if not m:
+                    continue
+                key = (int(m.group(1)), int(m.group(2)), int(m.group(3)),
+                       int(item.stat().st_mtime_ns))
+                if best_key is None or key > best_key:
+                    best_key = key
+                    best_path = item
+        except OSError:
+            continue
+    return best_path
 
 
 def create_app() -> "FastAPI":
@@ -330,6 +407,7 @@ def create_app() -> "FastAPI":
     async def api_companion_heartbeat(request: "Request"):
         import asyncio
         from .companion_link import record_heartbeat
+        _check_companion_token(request, _load_cfg_or_none())
         raw = await request.body()
         if len(raw) > 65536:
             raise HTTPException(status_code=413, detail="Payload zu groß")
@@ -342,6 +420,94 @@ def create_app() -> "FastAPI":
         reply = await asyncio.to_thread(record_heartbeat, payload)
         reply["server_version"] = APP_VERSION
         return reply
+
+    @app.get("/api/companion/batches")
+    def api_companion_batches(request: "Request") -> dict:
+        from .batches import list_http_batches
+        cfg = _load_cfg_for_endpoint()
+        _check_companion_token(request, cfg)
+        return {
+            "ok": True,
+            "transport_mode": str(cfg.get("TransportMode", "App")),
+            "server_version": APP_VERSION,
+            "batches": list_http_batches(cfg),
+        }
+
+    @app.get("/api/companion/batches/{batch_id}/files/{staged_name}")
+    def api_companion_batch_file(batch_id: str, staged_name: str, request: "Request"):
+        from .batches import resolve_staged_file
+        cfg = _load_cfg_for_endpoint()
+        _check_companion_token(request, cfg)
+        resolved = resolve_staged_file(cfg, batch_id, staged_name)
+        if resolved is None:
+            raise HTTPException(status_code=404, detail="Datei nicht gefunden")
+        path, entry = resolved
+        sha256 = str(entry.get("Sha256") or "")
+        return FileResponse(
+            path,
+            media_type="application/octet-stream",
+            filename=staged_name,
+            headers={"X-File-Sha256": sha256},
+        )
+
+    @app.post("/api/companion/receipt")
+    async def api_companion_receipt(request: "Request"):
+        cfg = _load_cfg_for_endpoint()
+        _check_companion_token(request, cfg)
+        content_type = request.headers.get("content-type", "").lower()
+        if "application/json" not in content_type:
+            raise HTTPException(status_code=415, detail="JSON erforderlich")
+        raw = await request.body()
+        if len(raw) > _MAX_RECEIPT_BYTES:
+            raise HTTPException(status_code=413, detail="Payload zu groß")
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            raise HTTPException(status_code=400, detail="Ungültiges JSON")
+        if not isinstance(payload, dict):
+            raise HTTPException(status_code=400, detail="JSON-Objekt erwartet")
+        version = payload.get("version")
+        if isinstance(version, bool) or version != 1:
+            raise HTTPException(status_code=400, detail="Ungültige Receipt-Version")
+        receipt_id = payload.get("receiptId")
+        if not isinstance(receipt_id, str) or not _RECEIPT_ID_RE.match(receipt_id):
+            raise HTTPException(status_code=400, detail="Ungültige receiptId")
+        removed_paths = _validate_receipt_paths(payload, "removedPaths")
+        refused_paths = _validate_receipt_paths(payload, "refusedPaths")
+        record: dict = {
+            "version": 1,
+            "receiptId": receipt_id,
+            "removedPaths": removed_paths,
+            "refusedPaths": refused_paths,
+        }
+        for opt_field in ("createdAtEpochMs", "remainingCount"):
+            if opt_field in payload and payload[opt_field] is not None:
+                val = payload[opt_field]
+                if isinstance(val, bool) or not isinstance(val, int):
+                    raise HTTPException(status_code=400, detail=f"Ungültiges Feld: {opt_field}")
+                record[opt_field] = val
+
+        control_root = Path(str(cfg["ControlRoot"]))
+        control_root.mkdir(parents=True, exist_ok=True)
+        target = control_root / f"receipt-{receipt_id}.json"
+        if target.is_file():
+            return {"ok": True, "receipt_id": receipt_id, "duplicate": True}
+        tmp = control_root / f".receipt-{receipt_id}.tmp"
+        tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        tmp.replace(target)
+        runner.request_sync("sync")
+        return {"ok": True, "receipt_id": receipt_id, "duplicate": False}
+
+    @app.get("/api/companion/apk")
+    def api_companion_apk():
+        apk_path = _find_latest_apk(_load_cfg_or_none())
+        if apk_path is None:
+            raise HTTPException(status_code=404, detail="Keine APK gefunden")
+        return FileResponse(
+            apk_path,
+            media_type="application/vnd.android.package-archive",
+            filename=apk_path.name,
+        )
 
     @app.get("/api/companion/link")
     def api_companion_link() -> dict:

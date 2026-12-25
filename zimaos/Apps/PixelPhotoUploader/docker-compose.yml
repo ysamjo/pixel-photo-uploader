@@ -11,7 +11,7 @@ name: pixel-photo-uploader
 
 services:
   server:
-    image: pixel-photo-uploader:3.5.2
+    image: pixel-photo-uploader:3.6.0
     restart: unless-stopped
     command: ["uvicorn", "app.server:app", "--host", "0.0.0.0", "--port", "8000"]
     healthcheck:
@@ -53,7 +53,7 @@ services:
       # - /media/Altbestand:/data/archive/Altbestand:ro
 
   watcher:
-    image: pixel-photo-uploader:3.5.2
+    image: pixel-photo-uploader:3.6.0
     restart: unless-stopped
     command: ["python", "-m", "app.cli", "watch", "--poll-seconds", "60"]
     healthcheck:
@@ -83,7 +83,7 @@ services:
       # - /media/Altbestand:/data/archive/Altbestand:ro
 
   photos-watchdog:
-    image: pixel-photo-uploader:3.5.2
+    image: pixel-photo-uploader:3.6.0
     restart: unless-stopped
     command: ["python", "-m", "app.photos_watchdog", "--device", "192.168.178.53:5555", "--allow-restart"]
     healthcheck:
@@ -121,11 +121,11 @@ x-casaos:
   architectures:
     - amd64
     - arm64
-  version: "3.5.2"
-  update_at: "2026-12-24"
+  version: "3.6.0"
+  update_at: "2026-12-25"
   release_notes:
-    en_US: "Guard cloud directory walks (OneDrive/Dropbox) with a 60s subprocess timeout and skip disconnected FUSE mounts (ENOTCONN/EIO) so nightly stalls no longer block the watcher for 15 minutes."
-    de_DE: "Cloud-Ordner-Scans (OneDrive/Dropbox) mit 60-s-Subprozess-Timeout absichern und getrennte FUSE-Mounts (ENOTCONN/EIO) überspringen, damit nächtliche Hänger den Watcher nicht mehr 15 Minuten blockieren."
+    en_US: "Add zero-copy HTTP direct-pull sync mode (TransportMode=HTTP), Range-capable batch file streaming, atomic receipt ingestion endpoint, optional CompanionToken auth, and APK distribution endpoint."
+    de_DE: "Zero-Copy-HTTP-Direktsync (TransportMode=HTTP), Range-fähiges Datei-Streaming für Batches, atomaren Receipt-Empfang, optionales CompanionToken und APK-Download-Endpunkt ergänzt."
   website: https://github.com/ysamjo/pixel-photo-uploader
   repo: https://github.com/ysamjo/pixel-photo-uploader
   support: https://github.com/ysamjo/pixel-photo-uploader/issues

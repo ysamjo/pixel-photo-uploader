@@ -46,6 +46,10 @@ UNVERIFIED_RETRY_GIB = 0.5
 REPAIR_GRACE_SECONDS = 1800.0
 
 
+def _is_http_mode(cfg: dict) -> bool:
+    return str(cfg.get("TransportMode", "App")).strip() == "HTTP"
+
+
 def batch_dir(staging_root: Path, batch_id: str) -> Path:
     return staging_root / APP_BATCH_FOLDER / batch_id
 
@@ -212,17 +216,18 @@ def confirm_staged(cfg: dict, staged_file: Path | None = None) -> int:
     if done:
         remove_unverified([e.get("Fingerprint", "") for entries in confirmed_by_batch.values() for e in entries])
         write_log(f"{done} files confirmed via Android receipts.", "OK")
-    staging_root = Path(str(cfg["StagingRoot"]))
-    for batch_id, confirmed in confirmed_by_batch.items():
-        rest = unconfirmed_by_batch.get(batch_id, [])
-        d = batch_dir(staging_root, batch_id)
-        for entry in confirmed:
-            name = str(entry.get("StagedName", ""))
-            if name and (d / name).is_file():
-                (d / name).unlink()
-        _retarget_batch(staging_root, batch_id, rest)
-        if rest:
-            write_log(f"Batch {batch_id} shrunk to {len(rest)} remaining files.", "OK")
+    if not _is_http_mode(cfg):
+        staging_root = Path(str(cfg["StagingRoot"]))
+        for batch_id, confirmed in confirmed_by_batch.items():
+            rest = unconfirmed_by_batch.get(batch_id, [])
+            d = batch_dir(staging_root, batch_id)
+            for entry in confirmed:
+                name = str(entry.get("StagedName", ""))
+                if name and (d / name).is_file():
+                    (d / name).unlink()
+            _retarget_batch(staging_root, batch_id, rest)
+            if rest:
+                write_log(f"Batch {batch_id} shrunk to {len(rest)} remaining files.", "OK")
     if remaining:
         write_log(f"{len(remaining)} files still wait for their Android receipt.")
     return done
@@ -259,6 +264,8 @@ def _release_staged(cfg: dict, staged: list[dict], released: list[dict],
         record(released)
     keep = [e for e in staged if e not in released]
     save_staged(keep, staged_file)
+    if _is_http_mode(cfg):
+        return len(released)
 
     staging_root = Path(str(cfg["StagingRoot"]))
     kept_by_batch: dict[str, list[dict]] = {}
@@ -510,8 +517,36 @@ def repair_batches(cfg: dict, staged_file: Path | None = None,
     changed = False
     abandoned: list[dict] = []
     now = datetime.now(timezone.utc)
-    staging_root = Path(str(cfg["StagingRoot"]))
     archive = Path(str(cfg["SourceRoot"]))
+    if _is_http_mode(cfg):
+        for entry in staged:
+            src = archive / str(entry.get("RelativePath", ""))
+            expected_size = int(entry.get("Size", 0) or 0)
+            if _is_intact(src, expected_size):
+                if entry.pop("MissingSinceUtc", None) is not None:
+                    changed = True
+                if entry.get("State") != "Staged":
+                    entry["State"] = "Staged"
+                    if not _valid_staged_time(str(entry.get("StagedUtc", ""))):
+                        entry["StagedUtc"] = now.isoformat()
+                    changed = True
+            else:
+                abandoned.append(entry)
+        if abandoned:
+            def record_missing(entries: list[dict]) -> None:
+                upsert_unverified(entries, "Source file missing or size changed in HTTP mode",
+                                  unverified_file, retry_hours=UNVERIFIED_RETRY_HOURS)
+
+            _release_staged(cfg, staged, abandoned,
+                            "Source file missing or size changed in HTTP mode",
+                            staged_file, record=record_missing)
+            write_log(f"{len(abandoned)} HTTP-staged files missing or changed in archive: "
+                      "moved to unverified.", "WARN")
+        elif changed:
+            save_staged(staged, staged_file)
+        return
+
+    staging_root = Path(str(cfg["StagingRoot"]))
     for batch_id, entries in by_batch.items():
         d = batch_dir(staging_root, batch_id)
         for entry in entries:
@@ -733,6 +768,33 @@ def select_and_stage_batch(cfg: dict, catalog_file: Path | None = None,
         return 0
 
     batch_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
+    if _is_http_mode(cfg):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        new_records: list[dict] = []
+        for i, entry in enumerate(selected, start=1):
+            ext = Path(str(entry["RelativePath"])).suffix.lower()
+            fp_key = str(entry["Fingerprint"]).lower()
+            staged_name = f"{i:06d}-{str(entry['Fingerprint'])[:12]}{ext}"
+            suffix = f"/{APP_BATCH_FOLDER}/{batch_id}/{staged_name}"
+            new_records.append({
+                "Fingerprint": str(entry["Fingerprint"]),
+                "Sha256": str(entry.get("Sha256", "")),
+                "RelativePath": str(entry["RelativePath"]),
+                "Size": str(entry.get("Size", "")),
+                "RemotePath": suffix,
+                "BatchId": batch_id,
+                "StagedName": staged_name,
+                "PixelSuffix": suffix,
+                "State": "Staged",
+                "StagedUtc": now_iso,
+                "VerificationRetry": fp_key in retry_fps,
+            })
+        save_staged(staged + new_records, staged_file)
+        write_log(f"Batch {batch_id} ready for HTTP pull ({len(new_records)} files, "
+                  f"{selected_bytes / 1024**3:.2f} GiB, {len(retry_fps)} verification retries).",
+                  "OK")
+        return len(selected)
+
     write_log(f"Staging batch with {len(selected)} files, {selected_bytes / 1024**3:.2f} GiB"
               f" ({len(retry_fps)} verification retries).")
     staging_root = Path(str(cfg["StagingRoot"]))
@@ -767,6 +829,90 @@ def select_and_stage_batch(cfg: dict, catalog_file: Path | None = None,
     write_batch_markers(staging_root, batch_id, selected)
     write_log(f"Batch ready in handover folder: {d}", "OK")
     return len(selected)
+
+def list_http_batches(cfg: dict, staged_file: Path | None = None) -> list[dict]:
+    """Return Staged entries grouped by BatchId for HTTP companion pulls."""
+    staged = load_staged(staged_file or default_staged_path())
+    by_batch: dict[str, list[dict]] = {}
+    for entry in staged:
+        if str(entry.get("State", "")) != "Staged":
+            continue
+        batch_id = str(entry.get("BatchId", "")).strip()
+        staged_name = str(entry.get("StagedName", "")).strip()
+        if not batch_id or not staged_name:
+            continue
+        by_batch.setdefault(batch_id, []).append(entry)
+    batches: list[dict] = []
+    for batch_id in sorted(by_batch):
+        entries = sorted(by_batch[batch_id], key=lambda e: str(e.get("StagedName", "")))
+        files = [
+            {
+                "staged_name": str(e["StagedName"]),
+                "pixel_suffix": str(e.get("PixelSuffix", f"/{APP_BATCH_FOLDER}/{batch_id}/{e['StagedName']}")),
+                "size": int(str(e.get("Size", "0")) or 0),
+                "sha256": str(e.get("Sha256") or ""),
+            }
+            for e in entries
+        ]
+        batches.append({
+            "batch_id": batch_id,
+            "file_count": len(files),
+            "bytes": sum(f["size"] for f in files),
+            "files": files,
+        })
+    return batches
+
+
+def _safe_segment(value: str) -> bool:
+    return bool(value) and value not in (".", "..") and not any(
+        ch in value for ch in ("/", "\\", "\x00")
+    )
+
+
+def resolve_staged_file(cfg: dict, batch_id: str, staged_name: str,
+                        staged_file: Path | None = None) -> tuple[Path, dict] | None:
+    """Resolve a staged file strictly from staged.json (never trusting raw paths)."""
+    if not _safe_segment(batch_id) or not _safe_segment(staged_name):
+        return None
+    staged = load_staged(staged_file or default_staged_path())
+    entry = None
+    for item in staged:
+        if (str(item.get("State", "")) == "Staged"
+                and str(item.get("BatchId", "")) == batch_id
+                and str(item.get("StagedName", "")) == staged_name):
+            entry = item
+            break
+    if entry is None:
+        return None
+
+    def _from_source() -> tuple[Path, dict] | None:
+        source_raw = str(cfg.get("SourceRoot", "")).strip()
+        rel = str(entry.get("RelativePath", ""))
+        if not source_raw or not rel:
+            return None
+        try:
+            archive = Path(source_raw).expanduser().resolve()
+            candidate = (archive / rel).resolve()
+            if candidate != archive and candidate.is_relative_to(archive) and candidate.is_file():
+                return candidate, entry
+        except (OSError, ValueError):
+            return None
+        return None
+
+    if _is_http_mode(cfg):
+        return _from_source()
+
+    staging_raw = str(cfg.get("StagingRoot", "")).strip()
+    if staging_raw:
+        try:
+            bdir = batch_dir(Path(staging_raw).expanduser(), batch_id).resolve()
+            candidate = (bdir / staged_name).resolve()
+            if candidate != bdir and candidate.is_relative_to(bdir) and candidate.is_file():
+                return candidate, entry
+        except (OSError, ValueError):
+            pass
+    return _from_source()
+
 
 def batch_gib_clamped(cfg: dict) -> float:
     return clamp(float(cfg.get("BatchGiB", 5.0)), MIN_BATCH_GIB, MAX_BATCH_GIB)

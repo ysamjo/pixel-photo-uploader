@@ -368,6 +368,7 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
     watchdog = _watchdog(now)
     wd_state = watchdog["state"]
 
+    is_http = str(cfg.get("TransportMode", "App")).strip() == "HTTP"
     if wd_state in ("offline", "stale"):
         logged = _companion_mtime(cfg)
         # Ein HTTP-Heartbeat ist ein ebenso echtes Lebenszeichen wie eine Zeile im
@@ -395,6 +396,10 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
                 if wd_state == "stale":
                     msg = (f"Google-Fotos-Wächter meldet sich nicht mehr und vom Pixel "
                            f"kam seit {hours:.0f} h kein Lebenszeichen. Container und Pixel prüfen.")
+                elif is_http:
+                    msg = (f"Wächter kann das Gerät nicht messen (ADB). Pixel wirklich weg: "
+                           f"seit {hours:.0f} h kein HTTP-Lebenszeichen. "
+                           "Kabel/Strom, Companion-App und WLAN am Pixel prüfen.")
                 else:
                     # wd_state "offline" heisst nur: ADB-Port 5555 ist zu, der Wächter
                     # kann das Gerät nicht messen. Dass das Pixel wirklich weg ist, belegt
@@ -478,11 +483,14 @@ def _detect(cfg: dict, now: datetime, failures: int, state: dict,
         if usable and storage["free_bytes"] < capacity:
             free_gib = storage["free_bytes"] / 1024**3
             total_gib = storage["total_bytes"] / 1024**3
+            storage_hint = ("Speicher oder App-Cache am Pixel prüfen."
+                            if is_http else
+                            "Resilio-Papierkorb oder Speicher am Pixel prüfen.")
             found["pixel_storage_low"] = (
                 observed_dt,
                 f"Wenig Speicher auf dem Pixel: nur {free_gib:.2f} GiB von "
                 f"{total_gib:.2f} GiB frei (Batchgröße: {batch_gib:g} GiB). "
-                "Resilio-Papierkorb oder Speicher am Pixel prüfen.",
+                f"{storage_hint}",
             )
     return found
 
