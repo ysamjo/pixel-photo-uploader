@@ -432,7 +432,6 @@ public class BackupMonitorService extends Service {
 
     private void deleteRefusedFilesLocally(List<String> refusedPaths) {
         String httpRoot = AppState.httpFolder(this);
-        String rootPrefix = httpRoot.endsWith("/") ? httpRoot : httpRoot + "/";
         for (String path : refusedPaths) {
             if (path == null || path.trim().isEmpty()) continue;
             try {
@@ -440,7 +439,7 @@ public class BackupMonitorService extends Service {
                 if (!target.exists()) continue;
                 String abs = target.getCanonicalPath();
                 String canonicalRoot = new File(httpRoot).getCanonicalPath();
-                if (!abs.startsWith(canonicalRoot + File.separator) && !path.startsWith(rootPrefix)) {
+                if (!abs.startsWith(canonicalRoot + File.separator)) {
                     AppState.log(this, "[HTTP] Löschen abgelehnt außerhalb von HTTP-Ordner: " + path);
                     continue;
                 }

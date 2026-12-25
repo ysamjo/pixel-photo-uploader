@@ -9,6 +9,7 @@ import hmac
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import parse_qs
 
@@ -492,7 +493,7 @@ def create_app() -> "FastAPI":
         target = control_root / f"receipt-{receipt_id}.json"
         if target.is_file():
             return {"ok": True, "receipt_id": receipt_id, "duplicate": True}
-        tmp = control_root / f".receipt-{receipt_id}.tmp"
+        tmp = control_root / f".receipt-{receipt_id}.{uuid.uuid4().hex[:8]}.tmp"
         tmp.write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         tmp.replace(target)
         runner.request_sync("sync")

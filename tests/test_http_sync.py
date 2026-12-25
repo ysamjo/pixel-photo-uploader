@@ -491,3 +491,44 @@ def test_pull_now_command_allowed(client):
     resp = client.post("/api/companion/command", json={"action": "pull_now"})
     assert resp.status_code == 200
     assert resp.json()["command"]["action"] == "pull_now"
+
+
+def test_http_batches_immediately_exclude_receipted_files_before_watcher_settles(http_env, client):
+    cfg = http_env["cfg"]
+    archive = Path(cfg["SourceRoot"])
+    cat = [
+        _seed_file(archive, "2026.12/a.jpg", b"alpha" * 50, fp="aaaa111122223333"),
+        _seed_file(archive, "2026.12/b.jpg", b"bravo" * 60, fp="bbbb444455556666"),
+    ]
+    save_catalog(cat)
+    assert select_and_stage_batch(cfg) == 2
+
+    initial = client.get("/api/companion/batches").json()["batches"]
+    assert len(initial) == 1
+    files = initial[0]["files"]
+    assert len(files) == 2
+
+    # POST receipt for first file (removed) WITHOUT running watcher confirm_staged()
+    r1 = client.post("/api/companion/receipt", json={
+        "version": 1,
+        "receiptId": "1798181200000-aa11bb22",
+        "removedPaths": [f"/storage/emulated/0/DCIM/PixelHttp{files[0]['pixel_suffix']}"],
+        "refusedPaths": [],
+    })
+    assert r1.status_code == 200
+
+    after_one = client.get("/api/companion/batches").json()["batches"]
+    assert len(after_one) == 1
+    assert [f["staged_name"] for f in after_one[0]["files"]] == [files[1]["staged_name"]]
+
+    # POST receipt for second file (refused) WITHOUT running watcher settle_refused()
+    r2 = client.post("/api/companion/receipt", json={
+        "version": 1,
+        "receiptId": "1798181205000-cc33dd44",
+        "removedPaths": [],
+        "refusedPaths": [f"/storage/emulated/0/DCIM/PixelHttp{files[1]['pixel_suffix']}"],
+    })
+    assert r2.status_code == 200
+
+    after_all = client.get("/api/companion/batches").json()["batches"]
+    assert after_all == []

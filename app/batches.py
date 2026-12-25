@@ -831,8 +831,21 @@ def select_and_stage_batch(cfg: dict, catalog_file: Path | None = None,
     return len(selected)
 
 def list_http_batches(cfg: dict, staged_file: Path | None = None) -> list[dict]:
-    """Return Staged entries grouped by BatchId for HTTP companion pulls."""
+    """Return Staged entries grouped by BatchId for HTTP companion pulls.
+
+    Entries already covered by a persisted receipt in ControlRoot (removed or
+    refused) are excluded immediately so the companion never re-downloads a
+    batch while the watcher is still catching up asynchronously.
+    """
     staged = load_staged(staged_file or default_staged_path())
+    settled_suffixes: set[str] = set()
+    control_raw = str(cfg.get("ControlRoot") or "").strip()
+    if control_raw:
+        control = Path(control_raw)
+        if control.is_dir():
+            settled_suffixes = _staged_suffix_hits(
+                receipt_removed_paths(control) + receipt_refused_paths(control)
+            )
     by_batch: dict[str, list[dict]] = {}
     for entry in staged:
         if str(entry.get("State", "")) != "Staged":
@@ -840,6 +853,9 @@ def list_http_batches(cfg: dict, staged_file: Path | None = None) -> list[dict]:
         batch_id = str(entry.get("BatchId", "")).strip()
         staged_name = str(entry.get("StagedName", "")).strip()
         if not batch_id or not staged_name:
+            continue
+        suffix = str(entry.get("PixelSuffix", f"/{APP_BATCH_FOLDER}/{batch_id}/{staged_name}")).lower()
+        if suffix in settled_suffixes:
             continue
         by_batch.setdefault(batch_id, []).append(entry)
     batches: list[dict] = []

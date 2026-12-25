@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.MediaScannerConnection;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -146,7 +147,7 @@ final class BatchPullClient {
         for (BatchPullPolicy.RemoteBatch batch : remoteBatches) {
             if (!AppState.isEnabled(app) || !AppState.isHttpSync(app)) return;
             File batchDir = new File(batchesDir, batch.batchId);
-            if (isAlreadyComplete(batchDir)) {
+            if (isAlreadyComplete(batchDir, batch)) {
                 continue;
             }
             if (!batchDir.exists() && !batchDir.mkdirs()) {
@@ -166,13 +167,13 @@ final class BatchPullClient {
                 return;
             }
 
-            if (!downloadBatch(app, baseUrl, token, batch, batchDir)) {
+            if (!downloadBatch(app, prefs, baseUrl, token, batch, batchDir)) {
                 return;
             }
         }
     }
 
-    private static boolean downloadBatch(Context app, String baseUrl, String token,
+    private static boolean downloadBatch(Context app, SharedPreferences prefs, String baseUrl, String token,
                                          BatchPullPolicy.RemoteBatch batch, File batchDir) {
         int totalFiles = batch.files.size();
         int doneFiles = 0;
@@ -246,6 +247,8 @@ final class BatchPullClient {
         }
 
         if (doneFiles != totalFiles) return false;
+
+        pruneShrunkBatchExtras(app, prefs, batchDir, batch);
 
         try {
             File manifest = new File(batchDir, "_batch-manifest.json");
@@ -348,10 +351,13 @@ final class BatchPullClient {
                 output.flush();
             }
 
-            if (partFile.length() != file.size) {
+            long actualLen = partFile.length();
+            if (actualLen != file.size) {
                 AppState.log(app, "[HTTP] Größe passt nicht bei " + file.stagedName
-                        + " (erwartet " + file.size + ", erhalten " + partFile.length() + ")");
-                partFile.delete();
+                        + " (erwartet " + file.size + ", erhalten " + actualLen + ")");
+                if (actualLen > file.size) {
+                    partFile.delete();
+                }
                 return DownloadOutcome.RETRY_LATER;
             }
             if (!verifyFileSha256(partFile, expectedSha256)) {
@@ -392,9 +398,12 @@ final class BatchPullClient {
         boolean hasPendingReceipt =
                 !prefs.getString("pendingReceiptPaths", "").trim().isEmpty()
                         || !prefs.getString("pendingReceiptRefused", "").trim().isEmpty();
+        String phase = AppState.phase(app);
         boolean hasReleaseSnapshot =
                 !prefs.getString("releaseSnapshot", "").trim().isEmpty()
-                        || prefs.getBoolean("releaseConfirmed", false);
+                        || prefs.getBoolean("releaseConfirmed", false)
+                        || AppState.PHASE_CONFIRM_FREE_UP.equals(phase)
+                        || AppState.PHASE_VERIFY.equals(phase);
 
         Set<String> stale = BatchPullPolicy.staleLocalBatches(
                 localIds, remoteIds, hasPendingReceipt, hasReleaseSnapshot);
@@ -409,10 +418,66 @@ final class BatchPullClient {
         }
     }
 
-    private static boolean isAlreadyComplete(File batchDir) {
-        return new File(batchDir, "_batch-ready.txt").isFile()
-                && new File(batchDir, "_batch-manifest.json").isFile()
-                && MediaFolderScanner.isCompleteBatch(batchDir);
+    private static void pruneShrunkBatchExtras(Context app, SharedPreferences prefs,
+                                               File batchDir, BatchPullPolicy.RemoteBatch batch) {
+        boolean hasPendingReceipt =
+                !prefs.getString("pendingReceiptPaths", "").trim().isEmpty()
+                        || !prefs.getString("pendingReceiptRefused", "").trim().isEmpty();
+        String phase = AppState.phase(app);
+        boolean busyRelease =
+                !prefs.getString("releaseSnapshot", "").trim().isEmpty()
+                        || prefs.getBoolean("releaseConfirmed", false)
+                        || AppState.PHASE_CONFIRM_FREE_UP.equals(phase)
+                        || AppState.PHASE_VERIFY.equals(phase);
+        if (hasPendingReceipt || busyRelease) return;
+
+        Set<String> expected = new HashSet<>();
+        for (BatchPullPolicy.RemoteFile file : batch.files) {
+            expected.add(file.stagedName);
+        }
+        File[] children = batchDir.listFiles();
+        if (children == null) return;
+        int pruned = 0;
+        for (File child : children) {
+            if (!child.isFile()) continue;
+            String name = child.getName();
+            if (name.startsWith(".") || name.startsWith("_batch-") || name.endsWith(".part")) {
+                continue;
+            }
+            if (!expected.contains(name) && child.delete()) {
+                pruned++;
+            }
+        }
+        if (pruned > 0) {
+            AppState.log(app, "[HTTP] " + pruned + " überholte Dateien in Batch "
+                    + batch.batchId + " bereinigt.");
+            MediaStoreCleaner.purgeGhosts(app);
+        }
+    }
+
+    private static boolean isAlreadyComplete(File batchDir, BatchPullPolicy.RemoteBatch batch) {
+        if (!new File(batchDir, "_batch-ready.txt").isFile()
+                || !new File(batchDir, "_batch-manifest.json").isFile()
+                || !MediaFolderScanner.isCompleteBatch(batchDir)) {
+            return false;
+        }
+        Set<String> expected = new HashSet<>();
+        for (BatchPullPolicy.RemoteFile file : batch.files) {
+            File local = new File(batchDir, file.stagedName);
+            if (!local.isFile() || local.length() != file.size) {
+                return false;
+            }
+            expected.add(file.stagedName);
+        }
+        File[] children = batchDir.listFiles();
+        if (children == null) return false;
+        for (File child : children) {
+            if (!child.isFile()) continue;
+            String name = child.getName();
+            if (name.startsWith(".") || name.startsWith("_batch-")) continue;
+            if (!expected.contains(name)) return false;
+        }
+        return true;
     }
 
     private static long computeRemainingBytes(File batchDir, BatchPullPolicy.RemoteBatch batch) {
@@ -505,18 +570,18 @@ final class BatchPullClient {
     }
 
     private static String readLimited(InputStream input, int limit) {
-        StringBuilder out = new StringBuilder();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
         try (InputStream stream = input) {
             byte[] buffer = new byte[8192];
             int total = 0;
             int read;
             while (total < limit && (read = stream.read(buffer)) >= 0) {
                 int allowed = Math.min(read, limit - total);
-                out.append(new String(buffer, 0, allowed, StandardCharsets.UTF_8));
+                out.write(buffer, 0, allowed);
                 total += allowed;
             }
         } catch (Throwable ignored) { }
-        return out.toString();
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
     }
 
     private static String formatBytes(long bytes) {
