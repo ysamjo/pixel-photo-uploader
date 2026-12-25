@@ -30,6 +30,18 @@ final class AppState {
     static final String DEFAULT_CONTROL_FOLDER =
             "/storage/emulated/0/DCIM/PixelSync/control";
 
+    static final String SYNC_MODE_RESILIO = "resilio";
+    static final String SYNC_MODE_HTTP = "http";
+    static final String DEFAULT_HTTP_FOLDER =
+            "/storage/emulated/0/DCIM/PixelHttp";
+
+    private static final String PREF_SYNC_MODE = "syncMode";
+    private static final String PREF_HTTP_FOLDER = "httpFolder";
+    private static final String PREF_SERVER_URL = "serverUrl";
+    private static final String PREF_SERVER_TOKEN = "serverToken";
+    private static final String PREF_PENDING_RECEIPT_ID = "pendingReceiptId";
+    private static final String PREF_PULL_STATUS = "pullStatus";
+
     private AppState() {}
 
     static SharedPreferences prefs(Context context) {
@@ -148,6 +160,82 @@ final class AppState {
         StringBuilder out = new StringBuilder();
         for (String value : values) { if (out.length() > 0) out.append('\n'); out.append(value); }
         return out.toString();
+    }
+
+    static boolean isEnabled(Context context) {
+        return prefs(context).getBoolean("enabled", false);
+    }
+
+    static String syncMode(Context context) {
+        String raw = prefs(context).getString(PREF_SYNC_MODE, SYNC_MODE_RESILIO);
+        return SYNC_MODE_HTTP.equalsIgnoreCase(raw == null ? "" : raw.trim())
+                ? SYNC_MODE_HTTP : SYNC_MODE_RESILIO;
+    }
+
+    static boolean isHttpSync(Context context) {
+        return SYNC_MODE_HTTP.equals(syncMode(context));
+    }
+
+    static void setSyncMode(Context context, String mode) {
+        String normalized = SYNC_MODE_HTTP.equalsIgnoreCase(mode == null ? "" : mode.trim())
+                ? SYNC_MODE_HTTP : SYNC_MODE_RESILIO;
+        prefs(context).edit().putString(PREF_SYNC_MODE, normalized).apply();
+    }
+
+    static String httpFolder(Context context) {
+        String raw = prefs(context).getString(PREF_HTTP_FOLDER, DEFAULT_HTTP_FOLDER);
+        String trimmed = raw == null ? "" : raw.trim();
+        return trimmed.isEmpty() ? DEFAULT_HTTP_FOLDER : trimmed;
+    }
+
+    static String serverUrl(Context context) {
+        String raw = prefs(context).getString(PREF_SERVER_URL, ServerLinkPolicy.DEFAULT_SERVER_URL);
+        return raw == null ? "" : raw.trim();
+    }
+
+    static String serverToken(Context context) {
+        String raw = prefs(context).getString(PREF_SERVER_TOKEN, "");
+        return raw == null ? "" : raw.trim();
+    }
+
+    static void setServerToken(Context context, String token) {
+        prefs(context).edit().putString(PREF_SERVER_TOKEN, token == null ? "" : token.trim()).apply();
+    }
+
+    static String pendingReceiptId(Context context) {
+        String raw = prefs(context).getString(PREF_PENDING_RECEIPT_ID, "");
+        return raw == null ? "" : raw.trim();
+    }
+
+    static String getOrCreatePendingReceiptId(Context context) {
+        String existing = pendingReceiptId(context);
+        if (BatchPullPolicy.isValidReceiptId(existing)) return existing;
+        String generated = System.currentTimeMillis() + "-"
+                + java.util.UUID.randomUUID().toString().substring(0, 8);
+        prefs(context).edit().putString(PREF_PENDING_RECEIPT_ID, generated).apply();
+        return generated;
+    }
+
+    static void clearPendingReceiptId(Context context) {
+        prefs(context).edit().remove(PREF_PENDING_RECEIPT_ID).apply();
+    }
+
+    static String pullStatus(Context context) {
+        String raw = prefs(context).getString(PREF_PULL_STATUS, "");
+        return raw == null ? "" : raw.trim();
+    }
+
+    static void setPullStatus(Context context, String status) {
+        prefs(context).edit().putString(PREF_PULL_STATUS, status == null ? "" : status.trim()).apply();
+    }
+
+    static List<String> effectiveFolders(Context context) {
+        if (isHttpSync(context)) {
+            List<String> out = new ArrayList<>();
+            out.add(httpFolder(context));
+            return out;
+        }
+        return folderPaths(context);
     }
 
     static List<String> folderPaths(Context context) {
