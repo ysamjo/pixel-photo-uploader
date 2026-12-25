@@ -11,6 +11,7 @@ public class RecoveryPolicyTest {
         assertTrue(RecoveryPolicy.retryable("6 Versuche ohne eindeutig erkennbaren, klickbaren Freigabe-Knopf."));
         assertTrue(RecoveryPolicy.retryable("Überwachungsfehler: Datenträger vorübergehend nicht verfügbar"));
         assertTrue(RecoveryPolicy.retryable("Dateien wurden lokal freigegeben, aber der Server-Rückbeleg konnte nicht geschrieben werden: IO"));
+        assertTrue(RecoveryPolicy.retryable("Dateien wurden lokal freigegeben, aber der Server-Rückbeleg konnte nicht per HTTP übermittelt werden (Receipt-ID 1234-abcd)."));
         assertTrue(RecoveryPolicy.retryable("Das Absage-Urteil konnte nicht als Rückbeleg übergeben werden: IO"));
         assertTrue(RecoveryPolicy.retryable("Rückbeleg für 38 freigegebene Dateien geschrieben. Die Automatik bleibt angehalten; erst „Fehler zurücksetzen“ lässt sie weiterlaufen."));
     }

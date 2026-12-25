@@ -20,13 +20,16 @@ import java.util.Set;
 final class ServerLinkPolicy {
     static final String DEFAULT_SERVER_URL = "http://192.168.178.162:8088";
     static final String HEARTBEAT_PATH = "/api/companion/heartbeat";
+    static final String BATCHES_PATH = "/api/companion/batches";
+    static final String RECEIPT_PATH = "/api/companion/receipt";
+    static final String TOKEN_HEADER = "X-PPU-Token";
 
-    private static final int MAX_JSON_CHARS = 512 * 1024;
+    private static final int MAX_JSON_CHARS = 2 * 1024 * 1024;
     private static final int MAX_JSON_DEPTH = 32;
 
     private static final Set<String> ALLOWED_ACTIONS = Collections.unmodifiableSet(
             new HashSet<>(Arrays.asList(
-                    "diagnose", "clear_archive", "restart_photos", "reset_error")));
+                    "diagnose", "clear_archive", "restart_photos", "reset_error", "pull_now")));
 
     private ServerLinkPolicy() {}
 
@@ -135,19 +138,26 @@ final class ServerLinkPolicy {
         List<String> logTail = new ArrayList<>();
     }
 
+    static Object parseJson(String responseJson) {
+        if (responseJson == null) return null;
+        String raw = responseJson.trim();
+        if (raw.isEmpty() || raw.length() > MAX_JSON_CHARS) return null;
+        try {
+            Parser parser = new Parser(raw);
+            Object root = parser.parse();
+            parser.expectEnd();
+            return root;
+        } catch (RuntimeException error) {
+            return null;
+        }
+    }
+
     static List<RemoteCommand> parseCommands(String responseJson) {
         List<RemoteCommand> commands = new ArrayList<>();
         if (responseJson == null) return commands;
         String raw = responseJson.trim();
-        if (raw.isEmpty() || raw.length() > MAX_JSON_CHARS) return commands;
-        Object root;
-        try {
-            Parser parser = new Parser(raw);
-            root = parser.parse();
-            parser.expectEnd();
-        } catch (RuntimeException error) {
-            return commands;
-        }
+        if (raw.isEmpty() || raw.length() > 512 * 1024) return commands;
+        Object root = parseJson(raw);
         if (!(root instanceof Map)) return commands;
         Object value = ((Map<?, ?>) root).get("commands");
         if (!(value instanceof List)) return commands;

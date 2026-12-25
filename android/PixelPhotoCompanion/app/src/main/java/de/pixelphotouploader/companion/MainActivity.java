@@ -21,6 +21,8 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -34,11 +36,16 @@ public class MainActivity extends Activity {
     private TextView mainStatus;
     private TextView detail;
     private TextView permissionStatus;
+    private TextView syncStatus;
     private TextView counters;
     private TextView log;
     private EditText folders;
     private EditText controlFolder;
     private EditText serverUrl;
+    private EditText serverToken;
+    private RadioGroup syncModeGroup;
+    private RadioButton modeResilio;
+    private RadioButton modeHttp;
     private CheckBox safety;
     private Button start;
     private Button pause;
@@ -88,7 +95,80 @@ public class MainActivity extends Activity {
         permissionButtons.addView(accessibilityButton, weighted());
         root.addView(permissionButtons);
 
-        root.addView(section("Überwachte Ordner"));
+        root.addView(section("Sync-Modus & Server"));
+        syncModeGroup = new RadioGroup(this);
+        syncModeGroup.setOrientation(LinearLayout.HORIZONTAL);
+        modeResilio = new RadioButton(this);
+        modeResilio.setId(View.generateViewId());
+        modeResilio.setText("Resilio");
+        modeResilio.setTextSize(14);
+        modeHttp = new RadioButton(this);
+        modeHttp.setId(View.generateViewId());
+        modeHttp.setText("HTTP direkt");
+        modeHttp.setTextSize(14);
+        syncModeGroup.addView(modeResilio);
+        LinearLayout.LayoutParams httpParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        httpParams.leftMargin = dp(18);
+        syncModeGroup.addView(modeHttp, httpParams);
+        syncModeGroup.check(AppState.isHttpSync(this) ? modeHttp.getId() : modeResilio.getId());
+        syncModeGroup.setOnCheckedChangeListener((group, checkedId) -> {
+            AppState.setSyncMode(this, checkedId == modeHttp.getId()
+                    ? AppState.SYNC_MODE_HTTP : AppState.SYNC_MODE_RESILIO);
+            refresh();
+        });
+        root.addView(syncModeGroup);
+
+        syncStatus = text("", 13, false);
+        syncStatus.setTextColor(Color.DKGRAY);
+        syncStatus.setPadding(0, dp(4), 0, dp(8));
+        root.addView(syncStatus);
+
+        TextView serverHint = text("Server-URL für Live-Kanal & HTTP-Sync (leer = aus)", 13, false);
+        serverHint.setTextColor(Color.DKGRAY);
+        serverHint.setPadding(0, dp(6), 0, dp(5));
+        root.addView(serverHint);
+        serverUrl = new EditText(this);
+        serverUrl.setSingleLine(true);
+        serverUrl.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        serverUrl.setText(prefs.getString("serverUrl", ServerLinkPolicy.DEFAULT_SERVER_URL));
+        serverUrl.setTextSize(13);
+        serverUrl.setBackgroundColor(Color.WHITE);
+        serverUrl.setPadding(dp(12), dp(10), dp(12), dp(10));
+        serverUrl.setOnFocusChangeListener((view, hasFocus) -> {
+            if (!hasFocus) saveServerUrl();
+        });
+        serverUrl.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) { saveServerUrl(); }
+        });
+        root.addView(serverUrl, matchWrap());
+
+        TextView tokenHint = text("Server-Token X-PPU-Token (optional)", 13, false);
+        tokenHint.setTextColor(Color.DKGRAY);
+        tokenHint.setPadding(0, dp(10), 0, dp(5));
+        root.addView(tokenHint);
+        serverToken = new EditText(this);
+        serverToken.setSingleLine(true);
+        serverToken.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        serverToken.setText(AppState.serverToken(this));
+        serverToken.setTextSize(13);
+        serverToken.setBackgroundColor(Color.WHITE);
+        serverToken.setPadding(dp(12), dp(10), dp(12), dp(10));
+        serverToken.setOnFocusChangeListener((view, hasFocus) -> {
+            if (!hasFocus) saveServerToken();
+        });
+        serverToken.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) { saveServerToken(); }
+        });
+        root.addView(serverToken, matchWrap());
+
+        root.addView(section("Überwachte Ordner (Resilio)"));
         TextView hint = text("Ein Ordner pro Zeile. Resilio-Teilübertragungen (*.!sync) werden ignoriert.", 13, false);
         hint.setTextColor(Color.DKGRAY);
         root.addView(hint);
@@ -115,27 +195,6 @@ public class MainActivity extends Activity {
         controlFolder.setBackgroundColor(Color.WHITE);
         controlFolder.setPadding(dp(12), dp(10), dp(12), dp(10));
         root.addView(controlFolder, matchWrap());
-
-        TextView serverHint = text("Server-URL für Live-Kanal (leer = aus)", 13, false);
-        serverHint.setTextColor(Color.DKGRAY);
-        serverHint.setPadding(0, dp(12), 0, dp(5));
-        root.addView(serverHint);
-        serverUrl = new EditText(this);
-        serverUrl.setSingleLine(true);
-        serverUrl.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        serverUrl.setText(prefs.getString("serverUrl", ServerLinkPolicy.DEFAULT_SERVER_URL));
-        serverUrl.setTextSize(13);
-        serverUrl.setBackgroundColor(Color.WHITE);
-        serverUrl.setPadding(dp(12), dp(10), dp(12), dp(10));
-        serverUrl.setOnFocusChangeListener((view, hasFocus) -> {
-            if (!hasFocus) saveServerUrl();
-        });
-        serverUrl.addTextChangedListener(new TextWatcher() {
-            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
-            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
-            @Override public void afterTextChanged(Editable s) { saveServerUrl(); }
-        });
-        root.addView(serverUrl, matchWrap());
 
         safety = new CheckBox(this);
         safety.setText("Dieses Pixel dient als Upload-Gerät. Google Fotos darf alle bereits gesicherten lokalen Medien über „Speicherplatz freigeben“ entfernen.");
@@ -201,6 +260,11 @@ public class MainActivity extends Activity {
                 .apply();
     }
 
+    private void saveServerToken() {
+        if (serverToken == null) return;
+        AppState.setServerToken(this, serverToken.getText().toString());
+    }
+
     private void startMonitoring() {
         if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE}, STORAGE_REQUEST);
@@ -211,22 +275,30 @@ public class MainActivity extends Activity {
             detail.setTextColor(Color.rgb(185,28,28));
             return;
         }
+        boolean httpSync = AppState.isHttpSync(this);
         String folderText = folders.getText().toString().trim();
-        if (folderText.isEmpty()) {
+        if (!httpSync && folderText.isEmpty()) {
             detail.setText("Mindestens ein überwachter Ordner ist erforderlich.");
             detail.setTextColor(Color.rgb(185,28,28));
             return;
         }
         String controlText = controlFolder.getText().toString().trim();
-        if (controlText.isEmpty()) {
+        if (!httpSync && controlText.isEmpty()) {
             detail.setText("Der Resilio-Kontrollordner ist erforderlich.");
             detail.setTextColor(Color.rgb(185,28,28));
             return;
         }
+        String urlText = serverUrl.getText().toString().trim();
+        if (httpSync && ServerLinkPolicy.normalizeBaseUrl(urlText).isEmpty()) {
+            detail.setText("Für HTTP direkt ist eine gültige Server-URL erforderlich.");
+            detail.setTextColor(Color.rgb(185,28,28));
+            return;
+        }
         AppState.prefs(this).edit()
-                .putString("folders", folderText)
-                .putString("controlFolder", controlText)
-                .putString("serverUrl", serverUrl.getText().toString().trim())
+                .putString("folders", folderText.isEmpty() ? AppState.DEFAULT_FOLDERS : folderText)
+                .putString("controlFolder", controlText.isEmpty() ? AppState.DEFAULT_CONTROL_FOLDER : controlText)
+                .putString("serverUrl", urlText)
+                .putString("serverToken", serverToken.getText().toString().trim())
                 .putBoolean("safetyAccepted", true)
                 .putBoolean("enabled", true)
                 .putLong("nextAttemptAt", 0L)
@@ -280,14 +352,29 @@ public class MainActivity extends Activity {
         String serverText = serverSync == 0 ? "noch nie"
                 : DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.MEDIUM).format(new Date(serverSync))
                 + (serverStatus.isEmpty() ? "" : " – " + serverStatus);
+        boolean httpSync = AppState.isHttpSync(this);
+        String activeFolder = httpSync ? AppState.httpFolder(this) : String.join(", ", AppState.folderPaths(this));
+        String pullStatus = AppState.pullStatus(this);
+        if (syncStatus != null) {
+            String modeLine = "Modus: " + (httpSync ? "HTTP direkt" : "Resilio")
+                    + " | Aktiver Ordner: " + activeFolder;
+            if (httpSync && !pullStatus.isEmpty()) {
+                modeLine += "\nHTTP-Abruf: " + pullStatus;
+            }
+            syncStatus.setText(modeLine);
+        }
         counters.setText(String.format(Locale.GERMANY,
-                "Stabile Dateien in überwachten Ordnern: %,d\nGröße: %.2f GiB\nSeit Installation lokal freigegeben: %,d\nAbgelehnt und an den Server übergeben: %,d\nLetzte Aktualisierung: %s\nLetzter Server-Kontakt: %s",
+                "Aktiver Ordner: %s\nHTTP-Abruf: %s\nStabile Dateien in überwachten Ordnern: %,d\nGröße: %.2f GiB\nSeit Installation lokal freigegeben: %,d\nAbgelehnt und an den Server übergeben: %,d\nLetzte Aktualisierung: %s\nLetzter Server-Kontakt: %s",
+                activeFolder,
+                httpSync ? (pullStatus.isEmpty() ? "bereit" : pullStatus) : "inaktiv (Resilio)",
                 visible, bytes / 1073741824.0, completed, refused, updatedText, serverText));
         log.setText(AppState.readLogTail(this, 80));
         start.setEnabled(!enabled || !running);
         pause.setEnabled(enabled || running);
         folders.setEnabled(!enabled && !running);
         controlFolder.setEnabled(!enabled && !running);
+        modeResilio.setEnabled(!enabled && !running);
+        modeHttp.setEnabled(!enabled && !running);
     }
 
     private boolean accessibilityEnabled() {

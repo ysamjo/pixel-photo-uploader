@@ -26,7 +26,7 @@ final class MediaStoreCleaner {
 
     static int purgeGhosts(Context context) {
         int totalDeleted = 0;
-        for (String folder : AppState.folderPaths(context)) {
+        for (String folder : AppState.effectiveFolders(context)) {
             totalDeleted += purgeGhostsForFolder(context, folder);
         }
         return totalDeleted;
