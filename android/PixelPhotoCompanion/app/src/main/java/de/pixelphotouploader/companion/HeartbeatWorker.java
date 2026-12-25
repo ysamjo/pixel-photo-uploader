@@ -101,7 +101,7 @@ public class HeartbeatWorker extends Worker {
     private static java.io.File firstExistingFolder(Context context) {
         try {
             SharedPreferences prefs = AppState.prefs(context);
-            for (String candidate : prefs.getString("folders", AppState.DEFAULT_FOLDERS).split("\\r?\\n")) {
+            for (String candidate : AppState.effectiveFolders(context)) {
                 String trimmed = candidate.trim();
                 if (trimmed.isEmpty()) continue;
                 java.io.File folder = new java.io.File(trimmed);

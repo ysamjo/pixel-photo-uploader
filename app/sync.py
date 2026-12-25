@@ -17,8 +17,24 @@ from . import MAX_DEEP_RESCAN_DAYS, MIN_DEEP_RESCAN_DAYS
 
 
 def preflight(cfg: dict) -> dict:
-    staging, control = Path(str(cfg["StagingRoot"])), Path(str(cfg["ControlRoot"]))
-    if not str(cfg["StagingRoot"]).strip() or not str(cfg["ControlRoot"]).strip():
+    control_raw = str(cfg.get("ControlRoot", "")).strip()
+    if str(cfg.get("TransportMode", "App")).strip() == "HTTP":
+        if not control_raw:
+            raise FileNotFoundError("Control folder missing. Re-run setup.")
+        control = Path(control_raw)
+        control.mkdir(parents=True, exist_ok=True)
+        probe = control / ".ppu-write-probe"
+        probe.write_text("probe", encoding="ascii")
+        probe.unlink(missing_ok=True)
+        from .batches import list_http_batches
+        batches = list_http_batches(cfg)
+        receipts = list(control.glob("receipt-*.json"))
+        write_log(f"HTTP sync ready; control folder writable ({control}); "
+                  f"{len(batches)} batches, {len(receipts)} receipts arrived.", "OK")
+        return {"batches": len(batches), "receipts": len(receipts)}
+
+    staging, control = Path(str(cfg["StagingRoot"])), Path(control_raw)
+    if not str(cfg["StagingRoot"]).strip() or not control_raw:
         raise FileNotFoundError("Staging or control folder missing. Re-run setup.")
     for p in (staging, control):
         if not p.is_dir():

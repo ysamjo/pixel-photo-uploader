@@ -145,10 +145,11 @@ public class ServerLinkPolicyTest {
                 + "{\"id\":\"1\",\"action\":\"diagnose\"},"
                 + "{\"id\":\"2\",\"action\":\"clear_archive\"},"
                 + "{\"id\":\"3\",\"action\":\"restart_photos\"},"
-                + "{\"id\":\"4\",\"action\":\"reset_error\"}"
+                + "{\"id\":\"4\",\"action\":\"reset_error\"},"
+                + "{\"id\":\"5\",\"action\":\"pull_now\"}"
                 + "]}";
         List<ServerLinkPolicy.RemoteCommand> commands = ServerLinkPolicy.parseCommands(json);
-        assertEquals(4, commands.size());
+        assertEquals(5, commands.size());
         assertEquals("1", commands.get(0).id);
         assertEquals("diagnose", commands.get(0).action);
         assertEquals("2", commands.get(1).id);
@@ -157,6 +158,8 @@ public class ServerLinkPolicyTest {
         assertEquals("restart_photos", commands.get(2).action);
         assertEquals("4", commands.get(3).id);
         assertEquals("reset_error", commands.get(3).action);
+        assertEquals("5", commands.get(4).id);
+        assertEquals("pull_now", commands.get(4).action);
     }
 
     @Test
@@ -224,6 +227,9 @@ public class ServerLinkPolicyTest {
     public void policyConstantsMatchContract() {
         assertEquals("http://192.168.178.162:8088", ServerLinkPolicy.DEFAULT_SERVER_URL);
         assertEquals("/api/companion/heartbeat", ServerLinkPolicy.HEARTBEAT_PATH);
+        assertEquals("/api/companion/batches", ServerLinkPolicy.BATCHES_PATH);
+        assertEquals("/api/companion/receipt", ServerLinkPolicy.RECEIPT_PATH);
+        assertEquals("X-PPU-Token", ServerLinkPolicy.TOKEN_HEADER);
         assertFalse(ServerLinkPolicy.HEARTBEAT_PATH.startsWith("http"));
     }
 }

@@ -57,7 +57,7 @@ final class MediaFolderScanner {
         long now = System.currentTimeMillis();
         Map<String, FileStamp> current = new HashMap<>();
         List<String> all = new ArrayList<>();
-        for (String folder : AppState.folderPaths(context)) collect(new File(folder), current, all);
+        for (String folder : AppState.effectiveFolders(context)) collect(new File(folder), current, all);
 
         List<String> stable = new ArrayList<>();
         long bytes = 0;
@@ -85,7 +85,7 @@ final class MediaFolderScanner {
     Snapshot scanAll() {
         Map<String, FileStamp> current = new HashMap<>();
         List<String> all = new ArrayList<>();
-        for (String folder : AppState.folderPaths(context)) collect(new File(folder), current, all);
+        for (String folder : AppState.effectiveFolders(context)) collect(new File(folder), current, all);
         long bytes = 0;
         for (FileStamp stamp : current.values()) bytes += stamp.size;
         Collections.sort(all);
@@ -94,7 +94,7 @@ final class MediaFolderScanner {
 
     static synchronized Snapshot scanAllCached(Context context) {
         StringBuilder key = new StringBuilder();
-        for (String folder : AppState.folderPaths(context)) key.append(folder).append('\n');
+        for (String folder : AppState.effectiveFolders(context)) key.append(folder).append('\n');
         long now = System.currentTimeMillis();
         if (cachedAll != null && now - cachedAllAt < ALL_TTL_MILLIS
                 && key.toString().equals(cachedFoldersKey)) {
@@ -130,7 +130,8 @@ final class MediaFolderScanner {
             return;
         }
         String name = file.getName();
-        if (name.endsWith(".!sync") || name.startsWith(".sync") || name.startsWith(".")) return;
+        if (name.endsWith(".!sync") || name.endsWith(".part") || name.endsWith(".tmp")
+                || name.startsWith(".sync") || name.startsWith(".")) return;
         int dot = name.lastIndexOf('.');
         if (dot < 0 || !EXTENSIONS.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT))) return;
         String path = file.getAbsolutePath();
@@ -144,6 +145,10 @@ final class MediaFolderScanner {
     }
 
     private boolean completeBatch(File folder) {
+        return isCompleteBatch(folder);
+    }
+
+    static boolean isCompleteBatch(File folder) {
         File manifest = new File(folder, "_batch-manifest.json");
         File ready = new File(folder, "_batch-ready.txt");
         if (!manifest.isFile() || !ready.isFile()) return false;
@@ -163,7 +168,7 @@ final class MediaFolderScanner {
         }
     }
 
-    private long[] countMedia(File file) {
+    private static long[] countMedia(File file) {
         long count = 0;
         long bytes = 0;
         File[] children = file.listFiles();
@@ -176,7 +181,9 @@ final class MediaFolderScanner {
             } else {
                 String name = child.getName();
                 int dot = name.lastIndexOf('.');
-                if (!name.endsWith(".!sync") && dot >= 0 && EXTENSIONS.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT))) {
+                if (!name.endsWith(".!sync") && !name.endsWith(".part") && !name.endsWith(".tmp")
+                        && !name.startsWith(".") && dot >= 0
+                        && EXTENSIONS.contains(name.substring(dot + 1).toLowerCase(Locale.ROOT))) {
                     count++;
                     bytes += child.length();
                 }

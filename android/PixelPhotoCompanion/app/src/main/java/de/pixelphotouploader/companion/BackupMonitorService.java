@@ -33,6 +33,8 @@ public class BackupMonitorService extends Service {
     private static final String CHANNEL_ID = "backup_monitor";
     private static final long POLL_MILLIS = 30_000L;
     private static final long STABLE_MILLIS = 120_000L;
+    private static final long HTTP_STABLE_MILLIS = 10_000L;
+    private static final long HTTP_PULL_INTERVAL_MILLIS = 60_000L;
 
     private HandlerThread workerThread;
     private Handler worker;
@@ -101,7 +103,12 @@ public class BackupMonitorService extends Service {
             return;
         }
 
-        purgeResilioArchive();
+        boolean httpSync = AppState.isHttpSync(this);
+        if (!httpSync) {
+            purgeResilioArchive();
+        } else {
+            BatchPullClient.triggerIfDue(this, HTTP_PULL_INTERVAL_MILLIS);
+        }
         long now = System.currentTimeMillis();
         if (now - lastGhostPurgeAt >= 60_000L) {
             lastGhostPurgeAt = now;
@@ -109,7 +116,8 @@ public class BackupMonitorService extends Service {
         }
 
         String phase = AppState.phase(this);
-        MediaFolderScanner.Snapshot stable = scanner.scanStable(STABLE_MILLIS);
+        MediaFolderScanner.Snapshot stable =
+                scanner.scanStable(httpSync ? HTTP_STABLE_MILLIS : STABLE_MILLIS);
         // Eine abgelehnte Datei, die nicht mehr liegt, ist vom Server abgerechnet: ihre Marke
         // wird fallengelassen, sobald sie vom Gerät verschwunden ist. Der laufende Batch zählt
         // mit — ein nur halb synchronisierter Batch-Ordner erscheint im Bestand noch nicht.
@@ -294,18 +302,43 @@ public class BackupMonitorService extends Service {
             // Fehlende Dateien liefern weder eine neue Absage noch einen Erfolgsbeleg.
             if (new File(path).exists()) refused.add(path);
         }
-        prefs.edit().putString("pendingReceiptRefused", "").apply();
-        if (refused.isEmpty()) return;
+        if (refused.isEmpty()) {
+            prefs.edit().putString("pendingReceiptRefused", "").apply();
+            AppState.clearPendingReceiptId(this);
+            return;
+        }
+        boolean httpSync = AppState.isHttpSync(this);
         try {
-            File receipt = ReceiptWriter.write(this, new ArrayList<String>(), refused,
-                    refused.size());
+            String lastReceiptRef;
+            if (httpSync) {
+                String receiptId = AppState.getOrCreatePendingReceiptId(this);
+                String payload = ReceiptWriter.buildPayload(receiptId,
+                        System.currentTimeMillis(), new ArrayList<String>(), refused,
+                        refused.size());
+                if (!ServerLinkClient.postReceipt(this, payload)) {
+                    throw new IllegalStateException("HTTP-POST fehlgeschlagen (Receipt-ID "
+                            + receiptId + ")");
+                }
+                lastReceiptRef = "http:" + receiptId;
+                deleteRefusedFilesLocally(refused);
+                removeEmptyHttpBatchDirs(refused);
+                MediaStoreCleaner.purgeGhosts(this);
+                AppState.clearPendingReceiptId(this);
+            } else {
+                prefs.edit().putString("pendingReceiptRefused", "").apply();
+                File receipt = ReceiptWriter.write(this, new ArrayList<String>(), refused,
+                        refused.size());
+                lastReceiptRef = receipt.getAbsolutePath();
+            }
             // Die Marke entsteht hier: Von jetzt an bietet die Automatik keine dieser Dateien
             // noch einmal an und verbucht ihre Löschung nicht als Google-Freigabe — die
             // Handreichung gibt nämlich der Server selbst frei, und Resilio löscht sie vom
             // Gerät, ohne dass Google Fotos je etwas damit getan hätte.
             AppState.rememberRefused(this, refused);
             prefs.edit()
-                    .putString("lastReceipt", receipt.getAbsolutePath())
+                    .putString("pendingReceiptRefused", "")
+                    .putString("pendingReceiptPaths", "")
+                    .putString("lastReceipt", lastReceiptRef)
                     .putString("batchPaths", "")
                     // Das Urteil ist übergeben; die Zählung beginnt mit dem nächsten Batch von vorn.
                     .putInt("nothingToFreeRounds", 0)
@@ -313,7 +346,12 @@ public class BackupMonitorService extends Service {
                     .apply();
             AppState.phase(this, AppState.PHASE_MONITORING,
                     refused.size() + " Dateien gibt Google Fotos nicht frei; Urteil als Rückbeleg "
-                            + "an den Server übergeben. Die Archiv-Kopien bleiben erhalten.");
+                            + "an den Server übergeben."
+                            + (httpSync ? " Lokale Kopien wurden bereinigt."
+                                       : " Die Archiv-Kopien bleiben erhalten."));
+            if (httpSync) {
+                BatchPullClient.triggerAsync(this);
+            }
         } catch (Exception error) {
             prefs.edit().putString("pendingReceiptRefused", join(refused)).apply();
             AppState.phase(this, AppState.PHASE_ERROR,
@@ -331,6 +369,7 @@ public class BackupMonitorService extends Service {
             // Auch alte, vor dem Update vorgemerkte Belege brauchen einen belastbaren Nachweis.
             AppState.log(this, "Vorgemerkter Rückbeleg ohne bestätigte Freigabeliste verworfen; kein Erfolg gebucht.");
             prefs.edit().putString("pendingReceiptPaths", "").apply();
+            AppState.clearPendingReceiptId(this);
             List<String> present = new ArrayList<>();
             for (String path : split(prefs.getString("batchPaths", ""))) {
                 if (new File(path).isFile()) present.add(path);
@@ -339,14 +378,35 @@ public class BackupMonitorService extends Service {
             return;
         }
         int remaining = prefs.getInt("pendingReceiptRemaining", 0);
+        boolean httpSync = AppState.isHttpSync(this);
         try {
-            File receipt = ReceiptWriter.write(this, removedPaths, new ArrayList<String>(), remaining);
+            String lastReceiptRef;
+            if (httpSync) {
+                String receiptId = AppState.getOrCreatePendingReceiptId(this);
+                String payload = ReceiptWriter.buildPayload(receiptId,
+                        System.currentTimeMillis(), removedPaths, new ArrayList<String>(),
+                        remaining);
+                if (!ServerLinkClient.postReceipt(this, payload)) {
+                    AppState.phase(this, AppState.PHASE_ERROR,
+                            "Dateien wurden lokal freigegeben, aber der Server-Rückbeleg konnte nicht per HTTP übermittelt werden (Receipt-ID "
+                                    + receiptId + ").");
+                    return;
+                }
+                lastReceiptRef = "http:" + receiptId;
+                removeEmptyHttpBatchDirs(removedPaths);
+                MediaStoreCleaner.purgeGhosts(this);
+                AppState.clearPendingReceiptId(this);
+            } else {
+                File receipt = ReceiptWriter.write(this, removedPaths, new ArrayList<String>(), remaining);
+                lastReceiptRef = receipt.getAbsolutePath();
+            }
             int total = prefs.getInt("completedTotal", 0) + removedPaths.size();
             prefs.edit()
                     .putInt("completedTotal", total)
                     .putInt("lastRemoved", removedPaths.size())
-                    .putString("lastReceipt", receipt.getAbsolutePath())
+                    .putString("lastReceipt", lastReceiptRef)
                     .putString("pendingReceiptPaths", "")
+                    .putString("pendingReceiptRefused", "")
                     // Echter Fortschritt: Dateien sind weg. Die Absage-Zählung der Bedienungshilfe
                     // beginnt damit von vorn — sonst zählten sich alte Absagen gegen die neuen
                     // Dateien an.
@@ -360,11 +420,79 @@ public class BackupMonitorService extends Service {
             resumeRemaining(prefs, present, 60_000L);
             AppState.log(this, removedPaths.size() + " Dateien nach bestätigter Freigabe als Rückbeleg übergeben; "
                     + remaining + " Dateien blieben erhalten.");
+            if (httpSync) {
+                BatchPullClient.triggerAsync(this);
+            }
         } catch (Exception error) {
             AppState.phase(this, AppState.PHASE_ERROR,
                     "Dateien wurden lokal freigegeben, aber der Server-Rückbeleg konnte nicht geschrieben werden: " +
                             error.getMessage());
         }
+    }
+
+    private void deleteRefusedFilesLocally(List<String> refusedPaths) {
+        String httpRoot = AppState.httpFolder(this);
+        for (String path : refusedPaths) {
+            if (path == null || path.trim().isEmpty()) continue;
+            try {
+                File target = new File(path);
+                if (!target.exists()) continue;
+                String abs = target.getCanonicalPath();
+                String canonicalRoot = new File(httpRoot).getCanonicalPath();
+                if (!abs.startsWith(canonicalRoot + File.separator)) {
+                    AppState.log(this, "[HTTP] Löschen abgelehnt außerhalb von HTTP-Ordner: " + path);
+                    continue;
+                }
+                if (!target.delete()) {
+                    AppState.log(this, "[HTTP] Konnte abgelehnte Datei nicht löschen: " + path);
+                }
+            } catch (Throwable error) {
+                AppState.log(this, "[HTTP] Fehler beim Löschen von " + path + ": " + error.getMessage());
+            }
+        }
+    }
+
+    private void removeEmptyHttpBatchDirs(List<String> candidatePaths) {
+        File batchesDir = new File(AppState.httpFolder(this), "Batches");
+        if (!batchesDir.isDirectory() || candidatePaths == null || candidatePaths.isEmpty()) return;
+        String batchesCanonical;
+        try {
+            batchesCanonical = batchesDir.getCanonicalPath();
+        } catch (Throwable ignored) {
+            return;
+        }
+        Set<String> checked = new HashSet<>();
+        for (String path : candidatePaths) {
+            if (path == null || path.trim().isEmpty()) continue;
+            try {
+                File dir = new File(path).getParentFile();
+                while (dir != null) {
+                    String dirCanonical = dir.getCanonicalPath();
+                    if (dirCanonical.equals(batchesCanonical)) break;
+                    if (!dirCanonical.startsWith(batchesCanonical + File.separator)) break;
+                    if (checked.add(dirCanonical) && dir.isDirectory() && !hasActiveFiles(dir)) {
+                        BatchPullClient.deleteRecursively(dir);
+                    }
+                    dir = dir.getParentFile();
+                }
+            } catch (Throwable ignored) { }
+        }
+    }
+
+    private static boolean hasActiveFiles(File dir) {
+        File[] children = dir.listFiles();
+        if (children == null) return false;
+        for (File child : children) {
+            if (child.isDirectory()) {
+                if (hasActiveFiles(child)) return true;
+            } else {
+                String name = child.getName();
+                if (!name.startsWith("_batch-") && !name.startsWith(".")) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private void openGooglePhotos() {
@@ -464,7 +592,7 @@ public class BackupMonitorService extends Service {
     }
 
     private void purgeResilioArchive() {
-        for (String folder : AppState.folderPaths(this)) {
+        for (String folder : AppState.effectiveFolders(this)) {
             File archiveDir = new File(folder, ".sync/Archive");
             ResilioArchiveCleaner.purge(archiveDir);
         }

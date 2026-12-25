@@ -270,9 +270,11 @@
         </dl>
         <div class="cmd-actions" role="group" aria-label="Fernbefehle an das Pixel">
           <button type="button" class="btn-secondary cmd-btn" data-cmd="diagnose">Diagnose abrufen</button>
+          <button type="button" class="btn-secondary cmd-btn" data-cmd="pull_now">Batches jetzt abrufen</button>
           <button type="button" class="btn-secondary cmd-btn" data-cmd="clear_archive">Resilio-Papierkorb leeren</button>
           <button type="button" class="btn-secondary cmd-btn" data-cmd="restart_photos">Google Fotos neu starten</button>
           <button type="button" class="btn-secondary cmd-btn" data-cmd="reset_error">Fehler zurücksetzen</button>
+          <a class="btn-secondary" href="/api/companion/apk" download>Companion-APK</a>
         </div>
         <div id="live-cmd-history" class="cmd-history" hidden>
           <h3>Letzte Fernbefehle</h3>
@@ -359,8 +361,16 @@
       <article class="card setup-card">
         <h2>Server-Einrichtung</h2>
         <form id="setup-form" class="setup-grid">
+          <div class="field">
+            <label for="f-TransportMode">Übertragungsmodus</label>
+            <select id="f-TransportMode" name="TransportMode">
+              <option value="App">App (Resilio)</option>
+              <option value="HTTP">HTTP (Direkt per HTTP)</option>
+            </select>
+          </div>
+          <div class="field"><label for="f-CompanionToken">Companion-Token (optional, Header X-PPU-Token)</label><input id="f-CompanionToken" type="password" name="CompanionToken" autocomplete="off"></div>
           <div class="field"><label for="f-SourceRoot">Archiv-Ordner (Pflicht)</label><input id="f-SourceRoot" name="SourceRoot" required></div>
-          <div class="field"><label for="f-StagingRoot">Übergabe-Ordner / Resilio A (Pflicht)</label><input id="f-StagingRoot" name="StagingRoot" required></div>
+          <div class="field"><label for="f-StagingRoot">Übergabe-Ordner / Resilio A (nur bei App Pflicht)</label><input id="f-StagingRoot" name="StagingRoot"></div>
           <div class="field"><label for="f-ControlRoot">Rückbeleg-Ordner / Resilio B (Pflicht)</label><input id="f-ControlRoot" name="ControlRoot" required></div>
           <div class="field"><label for="f-InboxRoot">Inbox-Ordner (lokaler Eingang)</label><input id="f-InboxRoot" name="InboxRoot"></div>
           <div class="field"><label for="f-DropboxRoot">Dropbox-Ordner (leer = aus)</label><input id="f-DropboxRoot" name="DropboxRoot"></div>

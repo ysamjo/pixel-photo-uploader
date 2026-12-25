@@ -9,7 +9,8 @@ from . import (DEFAULT_ALERT_REPEAT_HOURS, DEFAULT_ALERT_STALL_HOURS,
 
 DEFAULTS: dict = {
     "Version": 3,
-    "TransportMode": "App",  # Umbrel port supports App (+Resilio) only
+    "TransportMode": "App",  # App (+Resilio) or HTTP (direct companion pull)
+    "CompanionToken": "",
     "ConnectionMode": "App",
     "Serial": "",
     "UsbSerial": "",
@@ -53,7 +54,8 @@ def _validate_roots(cfg: dict) -> None:
     An empty root would become '.' and a folder inside the archive would let the
     sort step move archive files instead of only copying them out.
     """
-    required = ["SourceRoot", "StagingRoot", "ControlRoot"]
+    transport_mode = str(cfg.get("TransportMode", "App")).strip() or "App"
+    required = ["SourceRoot", "ControlRoot"] if transport_mode == "HTTP" else ["SourceRoot", "StagingRoot", "ControlRoot"]
     if cfg.get("ImportEnabled"):
         if not str(cfg.get("DropboxRoot", "")).strip() and not str(cfg.get("OneDriveRoot", "")).strip():
             raise ValueError(
@@ -66,7 +68,10 @@ def _validate_roots(cfg: dict) -> None:
             raise ValueError(
                 f"{name} is empty while the config expects it. Re-run 'setup'.")
         roots[name] = Path(raw).expanduser().resolve()
-    for opt in ("DropboxRoot", "OneDriveRoot", "ScreenshotsRoot"):
+    optional = ["DropboxRoot", "OneDriveRoot", "ScreenshotsRoot"]
+    if transport_mode == "HTTP":
+        optional.append("StagingRoot")
+    for opt in optional:
         raw = str(cfg.get(opt, "")).strip()
         if raw:
             roots[opt] = Path(raw).expanduser().resolve()
@@ -101,11 +106,12 @@ def load_config(path: Path | None = None) -> dict:
         merged["TransportMode"] = (
             "WiFi" if str(merged.get("ConnectionMode")) == "WiFi" else "USB"
         )
-    if str(merged["TransportMode"]) != "App":
+    if str(merged["TransportMode"]) not in ("App", "HTTP"):
         raise ValueError(
-            "Umbrel port supports TransportMode='App' only "
+            "Umbrel port supports TransportMode='App' or 'HTTP' only "
             f"(found {merged['TransportMode']!r}). ADB stays Windows-only."
         )
+    merged["CompanionToken"] = str(merged.get("CompanionToken", "") or "").strip()
     _validate_roots(merged)
     return merged
 

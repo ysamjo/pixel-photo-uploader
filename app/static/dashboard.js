@@ -17,6 +17,8 @@
     pixel_storage_low: "Wenig Speicher auf dem Pixel",
   };
   const SETUP_FIELD_NAMES = [
+    "TransportMode",
+    "CompanionToken",
     "SourceRoot",
     "StagingRoot",
     "ControlRoot",
@@ -38,6 +40,7 @@
     "VintedRoot",
   ];
   const SECRET_SETUP_FIELDS = {
+    CompanionToken: "CompanionTokenSet",
     NotifyToken: "NotifyTokenSet",
     VintedGateToken: "VintedGateTokenSet",
   };
@@ -52,6 +55,7 @@
   };
   const CMD_LABELS = {
     diagnose: "Diagnose abrufen",
+    pull_now: "Batches jetzt abrufen",
     clear_archive: "Resilio-Papierkorb leeren",
     restart_photos: "Google Fotos neu starten",
     reset_error: "Fehler zurücksetzen",
@@ -1051,6 +1055,9 @@
     $("btn-export-log").addEventListener("click", exportLogs);
 
     $("setup-form").addEventListener("input", () => {
+      state.setupDirty = true;
+    });
+    $("setup-form").addEventListener("change", () => {
       state.setupDirty = true;
     });
     $("setup-form").addEventListener("submit", saveSetup);

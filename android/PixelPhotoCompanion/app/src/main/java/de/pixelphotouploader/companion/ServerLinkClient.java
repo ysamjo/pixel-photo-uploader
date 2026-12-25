@@ -44,6 +44,8 @@ final class ServerLinkClient {
 
     private static final int CONNECT_TIMEOUT_MS = 5_000;
     private static final int READ_TIMEOUT_MS = 8_000;
+    private static final int RECEIPT_CONNECT_TIMEOUT_MS = 10_000;
+    private static final int RECEIPT_READ_TIMEOUT_MS = 15_000;
     private static final int MAX_RESPONSE_BYTES = 256 * 1024;
     private static final int LOG_TAIL_LINES = 30;
 
@@ -115,12 +117,14 @@ final class ServerLinkClient {
             String baseUrl = ServerLinkPolicy.normalizeBaseUrl(
                     prefs.getString(PREF_SERVER_URL, ServerLinkPolicy.DEFAULT_SERVER_URL));
             if (baseUrl.isEmpty()) return;
+            String token = AppState.serverToken(app);
             prefs.edit().putLong(PREF_LAST_SYNC_ATTEMPT_AT, System.currentTimeMillis()).apply();
 
             ServerLinkPolicy.Heartbeat heartbeat = collectHeartbeat(app, prefs);
             String target = baseUrl + ServerLinkPolicy.HEARTBEAT_PATH;
             HttpResult response = postJson(target,
-                    ServerLinkPolicy.buildHeartbeatJson(heartbeat, null));
+                    ServerLinkPolicy.buildHeartbeatJson(heartbeat, null),
+                    token, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
             if (response.code < 200 || response.code >= 300) {
                 storeStatus(prefs, "HTTP " + response.code + bodySuffix(response.body));
                 return;
@@ -143,7 +147,8 @@ final class ServerLinkClient {
             }
 
             HttpResult followUp = postJson(target,
-                    ServerLinkPolicy.buildHeartbeatJson(heartbeat, results));
+                    ServerLinkPolicy.buildHeartbeatJson(heartbeat, results),
+                    token, CONNECT_TIMEOUT_MS, READ_TIMEOUT_MS);
             if (followUp.code >= 200 && followUp.code < 300) {
                 storeStatus(prefs, "OK");
             } else {
@@ -165,7 +170,16 @@ final class ServerLinkClient {
         try { heartbeat.deviceModel = safe(Build.MODEL); } catch (Throwable ignored) { }
         try { heartbeat.androidVersion = safe(Build.VERSION.RELEASE); } catch (Throwable ignored) { }
         try { heartbeat.phase = safe(AppState.phase(context)); } catch (Throwable ignored) { }
-        try { heartbeat.detail = safe(prefs.getString("detail", "")); } catch (Throwable ignored) { }
+        try {
+            String detail = safe(prefs.getString("detail", ""));
+            if (AppState.isHttpSync(context)) {
+                String pullStatus = AppState.pullStatus(context);
+                if (!pullStatus.isEmpty()) {
+                    detail = detail.isEmpty() ? pullStatus : detail + " | " + pullStatus;
+                }
+            }
+            heartbeat.detail = detail;
+        } catch (Throwable ignored) { }
         try { heartbeat.serviceStatus = safe(prefs.getString("serviceStatus", "")); } catch (Throwable ignored) { }
         try { heartbeat.enabled = prefs.getBoolean("enabled", false); } catch (Throwable ignored) { }
         try { heartbeat.monitorRunning = BackupMonitorService.isRunning(context); } catch (Throwable ignored) { }
@@ -243,11 +257,16 @@ final class ServerLinkClient {
             }
             if ("clear_archive".equals(command.action)) {
                 int deleted = 0;
-                for (String folder : AppState.folderPaths(context)) {
+                for (String folder : AppState.effectiveFolders(context)) {
                     deleted += ResilioArchiveCleaner.purge(new File(folder, ".sync/Archive"));
                 }
                 return new ServerLinkPolicy.CommandResult(command.id, true,
                         deleted + " Datei(en) aus .sync/Archive gelöscht.");
+            }
+            if ("pull_now".equals(command.action)) {
+                BatchPullClient.triggerAsync(context);
+                return new ServerLinkPolicy.CommandResult(command.id, true,
+                        "HTTP-Abruf angestoßen");
             }
             if ("reset_error".equals(command.action)) {
                 AppState.resetErrorState(context,
@@ -297,19 +316,51 @@ final class ServerLinkClient {
         return String.format(Locale.GERMANY, "%.1f GiB", bytes / 1073741824.0);
     }
 
-    private static HttpResult postJson(String target, String body) throws Exception {
+    static boolean postReceipt(Context context, String receiptJson) {
+        if (context == null || receiptJson == null || receiptJson.trim().isEmpty()) return false;
+        try {
+            Context application = context.getApplicationContext();
+            Context app = application == null ? context : application;
+            String baseUrl = ServerLinkPolicy.normalizeBaseUrl(AppState.serverUrl(app));
+            if (baseUrl.isEmpty()) {
+                AppState.log(app, "[HTTP] Rückbeleg nicht gesendet: Server-URL ist leer.");
+                return false;
+            }
+            String target = baseUrl + ServerLinkPolicy.RECEIPT_PATH;
+            String token = AppState.serverToken(app);
+            HttpResult response = postJson(target, receiptJson, token,
+                    RECEIPT_CONNECT_TIMEOUT_MS, RECEIPT_READ_TIMEOUT_MS);
+            if (response.code >= 200 && response.code < 300) {
+                return true;
+            }
+            AppState.log(app, "[HTTP] Rückbeleg abgelehnt: HTTP " + response.code
+                    + bodySuffix(response.body));
+            return false;
+        } catch (Throwable error) {
+            try {
+                AppState.log(context, "[HTTP] Rückbeleg-POST fehlgeschlagen: " + shortError(error));
+            } catch (Throwable ignored) { }
+            return false;
+        }
+    }
+
+    private static HttpResult postJson(String target, String body, String token,
+                                       int connectTimeoutMs, int readTimeoutMs) throws Exception {
         HttpURLConnection connection = null;
         try {
             byte[] payload = body.getBytes(StandardCharsets.UTF_8);
             connection = (HttpURLConnection) new URL(target).openConnection();
             connection.setRequestMethod("POST");
-            connection.setConnectTimeout(CONNECT_TIMEOUT_MS);
-            connection.setReadTimeout(READ_TIMEOUT_MS);
+            connection.setConnectTimeout(connectTimeoutMs);
+            connection.setReadTimeout(readTimeoutMs);
             connection.setDoOutput(true);
             connection.setUseCaches(false);
             connection.setFixedLengthStreamingMode(payload.length);
             connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
             connection.setRequestProperty("Accept", "application/json");
+            if (token != null && !token.isEmpty()) {
+                connection.setRequestProperty(ServerLinkPolicy.TOKEN_HEADER, token);
+            }
             try (OutputStream output = connection.getOutputStream()) {
                 output.write(payload);
             }

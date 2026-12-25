@@ -65,8 +65,26 @@ def _notify_url(values: dict, errors: list[str]) -> str:
 
 def apply_setup(values: dict) -> dict:
     errors: list[str] = []
+    cfg = dict(DEFAULTS)
+    existing = config_path()
+    if existing.exists():
+        try:
+            saved = json.loads(existing.read_text(encoding="utf-8"))
+            if not isinstance(saved, dict):
+                raise ValueError("Existing config must be a JSON object.")
+            cfg.update(saved)
+        except (OSError, ValueError) as exc:
+            errors.append(f"Existing config could not be preserved: {exc}")
+
+    raw_mode = str(values.get("TransportMode", "")).strip()
+    transport_mode = raw_mode if raw_mode else (str(cfg.get("TransportMode", "App")).strip() or "App")
+    if transport_mode not in ("App", "HTTP"):
+        errors.append(f"TransportMode must be 'App' or 'HTTP' (got {transport_mode!r}).")
+        transport_mode = "App"
+
     folders = {name: _folder(values, name) for name in ROOTS}
-    for name in ("SourceRoot", "StagingRoot", "ControlRoot"):
+    required_folders = ("SourceRoot", "ControlRoot") if transport_mode == "HTTP" else ("SourceRoot", "StagingRoot", "ControlRoot")
+    for name in required_folders:
         if not folders[name]:
             errors.append(f"{name} is required.")
     has_clouds = bool(folders["DropboxRoot"]) or bool(folders["OneDriveRoot"])
@@ -104,16 +122,6 @@ def apply_setup(values: dict) -> dict:
             errors.append("NotifyToken must contain ASCII/Latin-1 characters only.")
             notify_token = ""
 
-    cfg = dict(DEFAULTS)
-    existing = config_path()
-    if existing.exists():
-        try:
-            saved = json.loads(existing.read_text(encoding="utf-8"))
-            if not isinstance(saved, dict):
-                raise ValueError("Existing config must be a JSON object.")
-            cfg.update(saved)
-        except (OSError, ValueError) as exc:
-            errors.append(f"Existing config could not be preserved: {exc}")
     # Leeres Passwortfeld im Web-Formular erhaelt ein bestehendes Token, solange
     # NotifyUrl aktiv bleibt; wird NotifyUrl geleert, verschwindet auch das Token.
     if not notify_url:
@@ -145,8 +153,28 @@ def apply_setup(values: dict) -> dict:
     else:
         effective_vinted_token = str(cfg.get("VintedGateToken", "") or "").strip()
 
+    raw_companion_token = str(values.get("CompanionToken", ""))
+    companion_token = raw_companion_token.strip()
+    if any(ch in raw_companion_token for ch in ("\r", "\n")):
+        errors.append("CompanionToken must not contain line breaks.")
+        companion_token = ""
+    elif companion_token:
+        try:
+            companion_token.encode("latin-1")
+        except UnicodeEncodeError:
+            errors.append("CompanionToken must contain ASCII/Latin-1 characters only.")
+            companion_token = ""
+    clear_companion = str(values.get("ClearCompanionToken", "")).strip().lower() in ("1", "true", "on", "yes")
+    if clear_companion:
+        effective_companion_token = ""
+    elif companion_token:
+        effective_companion_token = companion_token
+    else:
+        effective_companion_token = str(cfg.get("CompanionToken", "") or "").strip()
+
     cfg.update({
-        "TransportMode": "App", "ConnectionMode": "App",
+        "TransportMode": transport_mode, "ConnectionMode": "App",
+        "CompanionToken": effective_companion_token,
         "ImportEnabled": has_clouds and has_inbox,
         "DropboxRoot": folders["DropboxRoot"],
         "OneDriveRoot": folders["OneDriveRoot"],
@@ -173,9 +201,13 @@ def apply_setup(values: dict) -> dict:
     for name in ROOTS:
         if folders[name]:
             Path(folders[name]).mkdir(parents=True, exist_ok=True)
-    (Path(folders["StagingRoot"]) / APP_BATCH_FOLDER).mkdir(parents=True, exist_ok=True)
+    if transport_mode != "HTTP" and folders["StagingRoot"]:
+        (Path(folders["StagingRoot"]) / APP_BATCH_FOLDER).mkdir(parents=True, exist_ok=True)
     ensure_state_dir()
     save_config_atomic(cfg)
-    write_log("Setup saved. Handover folder: "
-              f"{folders['StagingRoot']}/{APP_BATCH_FOLDER}", "OK")
+    if transport_mode == "HTTP":
+        write_log("Setup saved. TransportMode: HTTP (zero-copy direct pull).", "OK")
+    else:
+        write_log("Setup saved. Handover folder: "
+                  f"{folders['StagingRoot']}/{APP_BATCH_FOLDER}", "OK")
     return {"ok": True, "errors": [], "config": cfg}

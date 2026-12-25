@@ -1118,6 +1118,7 @@ h3 {
   background: var(--surface-alt);
   border: 1px solid var(--line);
   color: var(--text);
+  text-decoration: none;
 }
 
 .btn-secondary:hover {
@@ -1191,7 +1192,8 @@ h3 {
   color: var(--muted);
 }
 
-.field input {
+.field input,
+.field select {
   padding: 9px 11px;
   border-radius: 9px;
   border: 1px solid var(--line);
@@ -1200,7 +1202,8 @@ h3 {
   font-size: 14px;
 }
 
-.field input:focus {
+.field input:focus,
+.field select:focus {
   border-color: var(--accent);
   outline: none;
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 25%, transparent);

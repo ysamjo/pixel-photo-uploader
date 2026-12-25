@@ -25,6 +25,8 @@ final class RecoveryPolicy {
                 || text.contains("stagniert")
                 || text.contains("ohne eindeutig erkennbaren, klickbaren freigabe-knopf")
                 || text.contains("rückbeleg konnte nicht geschrieben")
+                || text.contains("rückbeleg konnte nicht per http")
+                || text.contains("rückbeleg konnte nicht übermittelt")
                 || text.contains("nicht als rückbeleg übergeben")
                 || (text.contains("automatik bleibt angehalten") && text.contains("fehler zurücksetzen"));
     }
