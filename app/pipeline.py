@@ -90,13 +90,16 @@ def _relocate(source: Path, dest: Path) -> None:
     except OSError as exc:
         if exc.errno not in (errno.EXDEV, None) and "Invalid cross-device" not in str(exc):
             raise
-    shutil.copy2(source, dest)
-    if dest.stat().st_size != source.stat().st_size:
+    try:
+        shutil.copy2(source, dest)
+        if dest.stat().st_size != source.stat().st_size:
+            raise IOError(f"Size check failed moving {source} -> {dest}")
+    except BaseException:
         try:
-            dest.unlink()
+            dest.unlink(missing_ok=True)
         except OSError:
             pass
-        raise IOError(f"Size check failed moving {source} -> {dest}")
+        raise
     source.unlink()
 
 
@@ -304,6 +307,11 @@ def run_import(cfg: dict) -> dict:
             write_log(f"Screenshots-Ziel {screenshots_root} nicht nutzbar ({exc}); "
                       f"Screenshots bleiben in der Inbox", "WARN")
             screenshots_root = None
+        else:
+            if not os.access(screenshots_root, os.W_OK | os.X_OK):
+                write_log(f"Screenshots-Ziel {screenshots_root} nicht beschreibbar; "
+                          f"Screenshots bleiben in der Inbox", "WARN")
+                screenshots_root = None
 
     cloud_sources: list[tuple[Path, str]] = []
     if cfg.get("DropboxRoot"):
@@ -334,13 +342,20 @@ def run_import(cfg: dict) -> dict:
         sweep_started = time.monotonic()
         for f in files:
             touch_heartbeat(phase)
-            if not f.is_file() or f.is_symlink() or not is_supported_media(f):
-                continue
-            if is_ignorable(f):
-                continue
-            if not is_file_ready(f, stable_before):
-                continue
-            result, _ = move_media_file(f, inbox, f"{name} -> Inbox", index)
+            try:
+                if not f.is_file() or f.is_symlink() or not is_supported_media(f):
+                    continue
+                if is_ignorable(f):
+                    continue
+                if not is_file_ready(f, stable_before):
+                    continue
+                result, _ = move_media_file(f, inbox, f"{name} -> Inbox", index)
+            except OSError as exc:
+                write_log(
+                    f"{name}-Import abgebrochen ({exc}); ueberspringe Rest dieses Laufs.",
+                    "WARN",
+                )
+                break
             moved += 1 if result == "Moved" else 0
             dups += 1 if result == "Duplicate" else 0
         sweep_seconds += time.monotonic() - sweep_started
@@ -398,12 +413,22 @@ def run_import(cfg: dict) -> dict:
                 write_log(f"Vinted-Gate nicht erreichbar, {f.name} ins Archiv: "
                           f"{gate.get('reason')}", "WARN")
             if category == "Screenshots" and screenshots_root is not None:
-                dest_folder = screenshots_root
+                try:
+                    result, dest = move_media_file(
+                        f, screenshots_root, f"Sort: {category}", index)
+                except OSError as exc:
+                    write_log(
+                        f"Screenshots-Ziel {screenshots_root} nicht beschreibbar ({exc}); "
+                        f"Screenshots bleiben in der Inbox", "WARN")
+                    screenshots_root = None
+                    result, dest = move_media_file(
+                        f, inbox / "Screenshots", f"Sort: {category}", index)
             elif category in ("Screenshots", "Memes"):
-                dest_folder = inbox / category
+                result, dest = move_media_file(
+                    f, inbox / category, f"Sort: {category}", index)
             else:
-                dest_folder = archive / _month()
-            result, dest = move_media_file(f, dest_folder, f"Sort: {category}", index)
+                result, dest = move_media_file(
+                    f, archive / _month(), f"Sort: {category}", index)
         if result == "Moved":
             moved += 1
             try:

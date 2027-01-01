@@ -272,3 +272,75 @@ def test_cloud_sweep_handles_spaces_and_skips_sync_dirs(tmp_path, monkeypatch):
 
     files = pipeline._list_cloud_files(folder, "OneDrive", "import:OneDrive")
     assert files == [good]
+
+
+def test_cloud_move_oserror_skips_source_without_blocking_inbox_sort(tmp_path, monkeypatch):
+    cfg = _roots(tmp_path, monkeypatch)
+    onedrive = tmp_path / "onedrive"
+    onedrive.mkdir()
+    cfg["OneDriveRoot"] = str(onedrive)
+    save_config_atomic(cfg)
+
+    od_pic1 = onedrive / "IMG_20260902_100000.jpg"
+    od_pic2 = onedrive / "IMG_20260902_100001.jpg"
+    inbox_pic = Path(cfg["InboxRoot"]) / "IMG_20260903_120000.jpg"
+    for item, payload in ((od_pic1, b"1" * 16), (od_pic2, b"2" * 16), (inbox_pic, b"i" * 16)):
+        item.write_bytes(payload)
+        _old_mtime(item)
+
+    real_move = pipeline.move_media_file
+    od_attempts = 0
+
+    def failing_move(source, folder, reason, index=None):
+        nonlocal od_attempts
+        if Path(source).parent == onedrive:
+            od_attempts += 1
+            raise OSError(errno.EIO, "Input/output error")
+        return real_move(source, folder, reason, index)
+
+    monkeypatch.setattr(pipeline, "move_media_file", failing_move)
+
+    result = pipeline.run_import(cfg)
+
+    assert od_attempts == 1
+    assert result["moved"] == 1
+    assert od_pic1.exists() and od_pic2.exists()
+    assert not inbox_pic.exists()
+    assert (Path(cfg["SourceRoot"]) / "2026.09" / inbox_pic.name).exists()
+    log_text = log_path().read_text(encoding="utf-8")
+    assert "OneDrive-Import abgebrochen" in log_text
+
+
+def test_cloud_stat_oserror_skips_source_without_blocking_inbox_sort(tmp_path, monkeypatch):
+    cfg = _roots(tmp_path, monkeypatch)
+    onedrive = tmp_path / "onedrive"
+    onedrive.mkdir()
+    cfg["OneDriveRoot"] = str(onedrive)
+    save_config_atomic(cfg)
+
+    od_pic1 = onedrive / "IMG_20260902_100000.jpg"
+    od_pic2 = onedrive / "IMG_20260902_100001.jpg"
+    inbox_pic = Path(cfg["InboxRoot"]) / "IMG_20260903_120000.jpg"
+    for item, payload in ((od_pic1, b"1" * 16), (od_pic2, b"2" * 16), (inbox_pic, b"i" * 16)):
+        item.write_bytes(payload)
+        _old_mtime(item)
+
+    real_is_file = Path.is_file
+    od_attempts = 0
+
+    def failing_is_file(self):
+        nonlocal od_attempts
+        if self.parent == onedrive:
+            od_attempts += 1
+            raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", failing_is_file)
+
+    result = pipeline.run_import(cfg)
+
+    assert od_attempts == 1
+    assert result["moved"] == 1
+    assert not inbox_pic.exists()
+    assert (Path(cfg["SourceRoot"]) / "2026.09" / inbox_pic.name).exists()
+    assert "OneDrive-Import abgebrochen" in log_path().read_text(encoding="utf-8")
